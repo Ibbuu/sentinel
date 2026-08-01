@@ -9,6 +9,13 @@ Full design reference: **[`docs/Project_Sentinel_Architecture.docx`](docs/Projec
 (agent roster, MCP integration map, phased roadmap). Design decisions are
 recorded as ADRs under **[`docs/adr/`](docs/adr/README.md)**.
 
+This project is built across two working surfaces — a chat interface for
+design decisions and a terminal-based Claude Code session for
+implementation. If you're picking this up fresh, read
+**[`docs/working-across-chat-and-claude-code.md`](docs/working-across-chat-and-claude-code.md)**
+first, then let Claude Code auto-load `CLAUDE.md` when you start it in the
+repo root.
+
 ## Repo layout
 
 ```
