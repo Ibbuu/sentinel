@@ -1,0 +1,30 @@
+# Phase 0's one fault scenario: the cart service becomes unavailable for a
+# window, which is enough time to watch Sentinel's Phase 1 walking skeleton
+# investigate, approve, remediate, and verify before the experiment ends on
+# its own. This targets the same "cartservice" pod used in the mock data for
+# the Phase 0 Python exercises, so the two exercises and the real cluster
+# tell a consistent story.
+#
+# Apply once Chaos Mesh is installed and Online Boutique is deployed:
+#   helm repo add chaos-mesh https://charts.chaos-mesh.org
+#   helm install chaos-mesh chaos-mesh/chaos-mesh -n chaos-mesh --create-namespace \
+#     --set chaosDaemon.runtime=containerd \
+#     --set chaosDaemon.socketPath=/run/containerd/containerd.sock
+#   kubectl apply -f cartservice-pod-failure.yaml
+#
+# Watch it:
+#   kubectl get podchaos -n online-boutique -w
+apiVersion: chaos-mesh.org/v1alpha1
+kind: PodChaos
+metadata:
+  name: cartservice-pod-failure
+  namespace: online-boutique
+spec:
+  action: pod-failure
+  mode: one
+  duration: "5m"
+  selector:
+    namespaces:
+      - online-boutique
+    labelSelectors:
+      app: cartservice

@@ -1,0 +1,33 @@
+# Namespaces with Pod Security Admission set to `restricted` — no root
+# containers, no privilege escalation, no host namespaces. Apply before
+# deploying anything into them:
+#   kubectl apply -f namespaces.yaml
+#
+# Online Boutique's upstream manifests mostly comply with `restricted`
+# already; if a specific service's pod gets rejected, that's the control
+# working as intended — fix the pod spec (e.g. add a securityContext),
+# don't loosen the namespace.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: online-boutique
+  labels:
+    pod-security.kubernetes.io/enforce: restricted
+    pod-security.kubernetes.io/enforce-version: latest
+---
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: sentinel-system
+  labels:
+    pod-security.kubernetes.io/enforce: restricted
+    pod-security.kubernetes.io/enforce-version: latest
+---
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: chaos-mesh
+  labels:
+    # Chaos Mesh's own controller needs host-level access (it injects faults
+    # at the kernel/network layer) and cannot run under `restricted`.
+    pod-security.kubernetes.io/enforce: privileged

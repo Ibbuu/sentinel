@@ -1,0 +1,57 @@
+name: Agents CI
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "agents/**"
+      - ".github/workflows/agents-ci.yml"
+  pull_request:
+    paths:
+      - "agents/**"
+      - ".github/workflows/agents-ci.yml"
+
+# One run per branch — a new push cancels the previous run for the same ref.
+concurrency:
+  group: agents-ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  quality:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: agents
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: "pip"
+          cache-dependency-path: agents/requirements.txt
+
+      - name: Install runtime deps
+        run: pip install -r requirements.txt
+
+      - name: Install dev deps
+        run: pip install ruff mypy pytest
+
+      - name: Lint (ruff check)
+        run: ruff check .
+
+      - name: Format check (ruff format)
+        run: ruff format --check .
+
+      - name: Type check (mypy)
+        # Runs against the scripts only, not the tests. Tests use extensive
+        # monkeypatching which mypy doesn't reason about well and which adds
+        # noise without catching real bugs.
+        run: mypy phase0_raw_tool_calling phase0_first_langgraph_agent
+
+      - name: Test
+        env:
+          # Both scripts read this at import time via the anthropic client.
+          # Tests mock every network call, so a fake value is enough.
+          ANTHROPIC_API_KEY: sk-ant-fake-key-for-tests
+        run: pytest -v

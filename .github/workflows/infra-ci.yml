@@ -1,0 +1,57 @@
+name: Infra CI
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "infra/**"
+      - ".github/workflows/infra-ci.yml"
+  pull_request:
+    paths:
+      - "infra/**"
+      - ".github/workflows/infra-ci.yml"
+
+concurrency:
+  group: infra-ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: infra/aws
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: 1.9.8
+
+      # `fmt -check` only fails on style drift and won't reformat in place —
+      # exactly what CI should do.
+      - name: Terraform format check
+        run: terraform fmt -check -recursive
+
+      # `init -backend=false` skips remote-state config so this works with
+      # or without an S3 backend configured — perfect for validation on PRs.
+      - name: Terraform init (no backend)
+        run: terraform init -backend=false
+
+      - name: Terraform validate
+        run: terraform validate
+
+  security-scan:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      # Aqua tfsec — flags real security misconfigurations (public S3
+      # buckets, unencrypted resources, open security groups, etc.). Set to
+      # non-blocking here because it catches genuine issues but also flags
+      # things that don't matter for our specific setup; PR reviewer decides.
+      - name: tfsec
+        uses: aquasecurity/tfsec-action@v1.0.3
+        with:
+          working_directory: infra/aws
+          soft_fail: true
