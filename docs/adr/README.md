@@ -9,3 +9,5 @@ new one instead.
 |---|---|---|
 | [0001](0001-langgraph-and-claude.md) | LangGraph as orchestration, Claude as default model | Accepted |
 | [0002](0002-eks-access-entries.md) | EKS access entries (not aws-auth ConfigMap) | Accepted |
+| [0003](0003-kubernetes-mcp-server.md) | Kubernetes MCP server: `containers/kubernetes-mcp-server` | Accepted |
+| [0004](0004-incident-data-model.md) | Incident data model in Postgres | Accepted |

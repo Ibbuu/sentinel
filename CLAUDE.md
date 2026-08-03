@@ -1,0 +1,118 @@
+# Project Sentinel — instructions for Claude Code
+
+This file is loaded automatically at the start of every Claude Code session
+in this repo. Keep it short and current. It exists to give Claude Code the
+minimum context to be immediately productive; deep design detail lives in
+the architecture doc and ADRs (linked below), not here.
+
+## What this project is
+
+Autonomous platform-engineering agent that investigates operational
+incidents on Online Boutique (running on AWS EKS), determines root cause,
+proposes remediation, gets human approval, executes it, verifies recovery,
+generates the RCA, and builds operational memory over time.
+
+**Design reference (read these first when context is missing):**
+- `docs/Project_Sentinel_Architecture.docx` — full architecture, agent
+  roster, MCP integration map, phased roadmap.
+- `docs/adr/` — every significant decision. Read the index before making
+  a decision that might contradict one.
+
+## Current phase
+
+**Phase 0 — Foundations.** Complete: EKS Terraform, Chaos Mesh scenario,
+namespaces + Pod Security Admission, default-deny NetworkPolicies, both
+Phase 0 Python exercises (raw tool-calling and first LangGraph agent) with
+full tests and CI.
+
+**Next: Phase 1 — walking skeleton.** Replace the mocked cluster tools in
+`agents/phase0_*` with real Kubernetes MCP server calls, add the
+Supervisor → Planner → Kubernetes → Risk & Approval → Automation →
+Verification chain, wire the incident event catalog into Postgres.
+
+## Repo layout
+
+```
+agents/     Python agent code + tests.
+infra/aws/  Terraform for EKS, VPC, networking. AWS-native provisioning.
+k8s/        Kubernetes manifests: namespaces, NetworkPolicies, Chaos Mesh,
+            Online Boutique deployment notes.
+docs/       Architecture doc, diagram, ADRs.
+.github/    CI workflows.
+```
+
+## Quality gate (non-negotiable, matches CI)
+
+Before every commit that touches code, these must pass:
+
+**Python (`agents/`):**
+```bash
+cd agents
+ruff check .
+ruff format --check .
+mypy phase0_raw_tool_calling phase0_first_langgraph_agent
+pytest
+```
+
+**Terraform (`infra/aws/`):**
+```bash
+cd infra/aws
+terraform fmt -check -recursive
+terraform init -backend=false
+terraform validate
+```
+
+Pre-commit is configured (`.pre-commit-config.yaml`) — running
+`pre-commit install` once wires the same checks into `git commit` locally.
+
+Never disable a check to make a commit pass. If it fails, fix the code, or
+if the check itself is wrong, raise it in chat and we'll change it
+consciously via an ADR.
+
+## Conventions this project has committed to
+
+- **Orchestration: LangGraph.** One state graph is the source of truth for
+  control flow. No layering the OpenAI Agents SDK on top. (ADR 0001.)
+- **Model: Claude via `langchain-anthropic`.** Provider-swappable through
+  the langchain interface — no direct `anthropic` imports outside the raw
+  Phase 0 exercise. (ADR 0001.)
+- **MCP-first integrations.** Every external system (Kubernetes, GitHub,
+  Postgres, Grafana stack, Terraform, AWS, Slack) is accessed through an
+  MCP server, not a hand-rolled SDK wrapper. Hand-rolled integration is
+  the fallback only when no MCP server exists.
+- **Read-only by default; approval before any write.** No agent takes a
+  side-effectful action against Kubernetes, GitHub, or the database
+  without the Risk & Approval agent's approval flow.
+- **Events are immutable, versioned, idempotent, correlation-ID-tagged.**
+  See §7 of the architecture doc for the catalog.
+- **Postgres is the system of record.** AI memory is separate from
+  operational state.
+- **Every persisted row gets `tenant_id` from Phase 1 onward** — defaults
+  to a single hardcoded tenant, exists to make future SaaS expansion a
+  code change instead of a migration.
+
+## Working style
+
+- Prefer small, focused commits. One logical change per commit.
+- New significant decisions get a new ADR under `docs/adr/`. Never edit an
+  accepted ADR; supersede it with a new one instead.
+- When something needs to change in the architecture doc or the roadmap,
+  raise it in chat rather than editing the `.docx` directly from Claude
+  Code — the doc is generated from a build script, not hand-edited.
+- Tests before the code they test whenever practical. The Phase 0 tests
+  are already offline-friendly (fully mocked, no API key needed) — keep
+  new tests that way where possible so CI stays fast and free.
+- If a task involves multiple files or crosses phase boundaries, propose
+  the plan in the terminal before touching anything.
+
+## What NOT to do
+
+- Do not add a second LLM framework alongside LangGraph.
+- Do not weaken security defaults (public API endpoint, single NAT,
+  `0.0.0.0/0` allowlists, disabling Pod Security Admission) even
+  temporarily — the current defaults are the honest ones.
+- Do not commit anything under `terraform.tfvars` (real CIDRs, real
+  account IDs). The example file is what's tracked.
+- Do not `terraform apply` from Claude Code without an explicit,
+  in-conversation request. `plan` is fine; `apply` costs money and
+  changes real infrastructure.
