@@ -2,6 +2,10 @@
 
 **Status:** Accepted (Phase 1)
 **Date:** 2026-08
+**Amended:** 2026-08 — first-class manual incident creation added as a peer
+of alert-triggered creation. Amendment made in-place because the ADR had
+just been drafted and never committed; had it been merged, this would have
+been a new ADR superseding it.
 
 ## Context
 
@@ -20,6 +24,22 @@ Three things this ADR decides:
    messages.
 3. Whether to seed `tenant_id` across every table from day one, given the
    stated intent to expand to multi-tenant SaaS eventually.
+
+**On triggers.** Two paths into `IncidentCreated`, both first-class from
+Phase 1:
+
+- **Alert-triggered** — Alertmanager fires a rule, we ingest it as an
+  `AlertReceived` event, that creates an incident.
+- **Manually reported** — an operator submits a rich incident report
+  (description, suspected service, severity, tags, attachments) via CLI
+  in Phase 1, dashboard in Phase 7. That produces an
+  `IncidentReportedManually` event, which also creates an incident.
+
+Both paths must be first-class because a system that only investigates
+what Alertmanager fires on is a monitoring reactor, not an SRE assistant.
+Real SREs open incidents from user complaints, hunches, and correlated
+degradation that no rule caught — treating that flow as an afterthought
+would ship a tool that doesn't fit the actual job.
 
 ## Decisions
 
@@ -97,14 +117,50 @@ CREATE TABLE incidents (
     correlation_id  UUID NOT NULL,   -- shared across all events for one incident
     status          TEXT NOT NULL,   -- open | investigating | awaiting_approval |
                                      -- remediating | verifying | closed | failed
-    alert_source    TEXT NOT NULL,   -- e.g. "alertmanager", "manual"
-    alert_payload   JSONB NOT NULL,  -- original alert as received
+    alert_source    TEXT NOT NULL,   -- "alertmanager" | "manual" | future sources
+    alert_payload   JSONB NOT NULL,  -- original trigger (alert payload OR manual report ref)
+    reported_by     TEXT,            -- operator identifier for manual reports; NULL for alert-triggered
     opened_at       TIMESTAMPTZ NOT NULL DEFAULT NOW(),
     closed_at       TIMESTAMPTZ,
     version         INTEGER NOT NULL DEFAULT 1  -- for optimistic locking
 );
 CREATE INDEX ix_incidents_tenant_status ON incidents (tenant_id, status);
 CREATE INDEX ix_incidents_correlation   ON incidents (correlation_id);
+CREATE INDEX ix_incidents_reporter      ON incidents (tenant_id, reported_by)
+    WHERE reported_by IS NOT NULL;
+
+-- Manual incident reports. One-to-one with an incident when alert_source = 'manual'.
+-- Kept in its own table (rather than crammed into incidents.alert_payload) so the
+-- submission form's rich structure gets first-class columns, and so attachments
+-- have a natural parent to hang off.
+CREATE TABLE manual_reports (
+    id                UUID PRIMARY KEY,
+    tenant_id         UUID NOT NULL REFERENCES tenants(id),
+    incident_id       UUID NOT NULL UNIQUE REFERENCES incidents(id),
+    description       TEXT NOT NULL,
+    suspected_service TEXT,                  -- e.g. "cartservice"
+    suspected_namespace TEXT,                -- e.g. "online-boutique"
+    severity          TEXT NOT NULL,         -- "sev1" | "sev2" | "sev3" | "sev4"
+    tags              TEXT[] NOT NULL DEFAULT '{}',
+    submitted_at      TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    CONSTRAINT valid_severity CHECK (severity IN ('sev1', 'sev2', 'sev3', 'sev4'))
+);
+CREATE INDEX ix_manual_reports_tenant_incident ON manual_reports (tenant_id, incident_id);
+CREATE INDEX ix_manual_reports_severity        ON manual_reports (tenant_id, severity);
+
+-- Attachments for manual reports (log excerpts, screenshots, config dumps).
+-- Payload lives in S3; this table holds the pointer + metadata.
+CREATE TABLE manual_report_attachments (
+    id                UUID PRIMARY KEY,
+    tenant_id         UUID NOT NULL REFERENCES tenants(id),
+    manual_report_id  UUID NOT NULL REFERENCES manual_reports(id) ON DELETE CASCADE,
+    filename          TEXT NOT NULL,
+    content_type      TEXT NOT NULL,
+    size_bytes        BIGINT NOT NULL,
+    s3_key            TEXT NOT NULL,
+    uploaded_at       TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+CREATE INDEX ix_attachments_tenant_report ON manual_report_attachments (tenant_id, manual_report_id);
 
 -- Investigation plans. One per incident, potentially superseded on replan.
 CREATE TABLE plans (
@@ -219,6 +275,22 @@ event correlation IDs work naturally. The `events` table itself uses
 `BIGSERIAL` because it's an append-only log where insertion order matters
 for the relay.
 
+## Event catalog additions
+
+The event catalog in the architecture doc listed `AlertReceived` as the
+Phase 1 trigger. This ADR adds one peer event to make manual creation
+first-class:
+
+- `IncidentReportedManually` — carries the submitter, the full report
+  form, and attachment references. Fires from the CLI (Phase 1) and
+  dashboard (Phase 7). Peers with `AlertReceived`; both lead to
+  `IncidentCreated` as the next event in the flow.
+
+Both trigger events are terminal at the "trigger" stage: they capture
+what happened outside the system. `IncidentCreated` (which follows either
+one) is what the Supervisor agent listens for — the agent doesn't care
+how the incident got created, only that one exists.
+
 ## Event envelope
 
 All events share the same envelope shape, versioned from day one:
@@ -313,10 +385,23 @@ expected at-least-once semantic; consumers dedupe.
 - **LangGraph state graph.** Thread ID = `{tenant_id}:{incident_id}`.
   That's the pattern that keeps checkpointer state tenant-scoped from
   day one, at zero cost.
+- **The Supervisor agent's entry point** subscribes to `IncidentCreated`,
+  not to the trigger events. That decouples the agents from the trigger
+  source — adding a third trigger later (e.g. PagerDuty, Slack `/incident`
+  command) is a new event and a new emitter, not a change to any agent.
+- **Phase 1 CLI (ADR 0005).** Dual-purpose from the start: approves
+  pending remediations and creates manual incidents. Attachments are
+  streamed to S3 via presigned upload URLs generated by the API layer;
+  the CLI never touches AWS credentials.
 - **Memory agent (Phase 4).** Episodic memory queries filter by
   `tenant_id`; vector memory (`pgvector`) collections are per-tenant.
+  Manual reports' `description` text is indexed alongside RCA reports
+  for similar-incident retrieval — a user's own words about past
+  problems are exactly the corpus we want the semantic memory to hit on.
 - **Dashboard (Phase 7).** Every API endpoint takes `tenant_id` from
-  the authenticated user's JWT claims.
+  the authenticated user's JWT claims. The "report an incident" form
+  in the dashboard is the same shape as the CLI command; both write to
+  the same `manual_reports` table via the same API endpoint.
 
 ## References
 
