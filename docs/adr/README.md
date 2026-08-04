@@ -11,3 +11,5 @@ new one instead.
 | [0002](0002-eks-access-entries.md) | EKS access entries (not aws-auth ConfigMap) | Accepted |
 | [0003](0003-kubernetes-mcp-server.md) | Kubernetes MCP server: `containers/kubernetes-mcp-server` | Accepted |
 | [0004](0004-incident-data-model.md) | Incident data model in Postgres | Accepted |
+| [0005](0005-incident-tooling-integration-strategy.md) | Incident tooling integration strategy | Accepted |
+| 0006 | Human-approval interrupt mechanics (Phase 1 CLI, dashboard in Phase 7) | *Drafting next* |
