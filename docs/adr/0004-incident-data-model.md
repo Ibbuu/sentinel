@@ -558,13 +558,57 @@ original design.
 
 ### How new subscribers get their delivery rows
 
-When a new event is written to `events`, the outbox helper also inserts
-one `event_deliveries` row per currently-registered subscriber, in the
-same transaction. Adding a subscriber later means its historical
-coverage starts from the moment it registers — it doesn't retroactively
-receive old events unless someone runs a backfill script (not chunk 2).
-This matches the operational reality that a new subscriber is a new
-consumer, not an historian.
+Subscribers declare which `event_type` values they care about when they
+register. When a new event is written to `events`, the outbox helper
+inserts one `event_deliveries` row per subscriber whose declared
+interest matches the event's type — **not** one row per registered
+subscriber. All inserts happen in the same transaction as the event
+itself, preserving the atomicity property that makes the outbox pattern
+work.
+
+```python
+subscribers.register("slack", event_types={"ApprovalRequested"})
+subscribers.register("in-process:memory-agent",
+                     event_types={"IncidentClosed", "RCAGenerated"})
+
+async def emit(event: Event, tx: Transaction) -> None:
+    await tx.insert_event(event)
+    for sub in subscribers.matching(event.event_type):
+        await tx.insert_delivery(
+            event_id=event.event_id,
+            subscriber=sub.name,
+            tenant_id=event.tenant_id,
+        )
+```
+
+Declared interest, not fan-out-then-filter, because:
+
+- The deliveries table grows only in proportion to actual subscribers,
+  not in proportion to the cross-product of subscribers × events. This
+  matters when Phase 5.5 lands PagerDuty, Jira, Statuspage, and Grafana
+  webhook, most of which will care about a small subset of event types.
+- `event_deliveries` becomes an honest record of "what each subscriber
+  committed to consume." An operator's "why didn't Slack see this
+  event?" question has one place to look: either there's a row (delivery
+  failed or dead-lettered) or there isn't (subscriber didn't subscribe
+  to this type).
+- No wasted retry budget on events a subscriber was never going to
+  process.
+
+**A consequence to design tests for.** "No delivery row was inserted" is
+a legitimate outcome, not a bug. Chunk 2's tests must cover both
+directions:
+
+- A subscriber declared for the event type gets a row.
+- A subscriber not declared for the event type does not get a row.
+- `events.published_at` is set on emit for events with zero matching
+  subscribers — nobody cared, nothing to deliver, therefore fully
+  published.
+
+**Adding a subscriber later covers only events from registration
+forward.** Historical backfill is a separate operator-triggered script,
+not part of chunk 2. This matches the operational reality that a new
+subscriber is a new consumer, not an historian.
 
 ### Idempotency contract unchanged
 
