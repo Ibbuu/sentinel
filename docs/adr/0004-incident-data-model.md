@@ -6,6 +6,14 @@
 of alert-triggered creation. Amendment made in-place because the ADR had
 just been drafted and never committed; had it been merged, this would have
 been a new ADR superseding it.
+**Amended:** 2026-08 — per-subscriber delivery tracking added for the
+outbox relay. The `events.published_at` column becomes a derived "all
+subscribers delivered" convenience; a new `event_deliveries` table holds
+per-`(event_id, subscriber)` state (attempts, next-retry, dead-letter).
+Amendment made in-place because chunk 1 shipped without the outbox code,
+so no migration is being retroactively changed — the new table ships as
+`0002_event_deliveries.sql` alongside the chunk-2 outbox implementation.
+See the *Amendment (delivery tracking)* section below.
 
 ## Context
 
@@ -320,6 +328,12 @@ compatibility, and it's cheap to build in and expensive to add later.
 
 ## Outbox relay
 
+> **This section describes the original all-or-nothing model. See
+> *Amendment (delivery tracking)* below for the current per-subscriber
+> model, which is what chunk 2 actually implements.** The reasoning
+> here is retained because it explains *why* the per-subscriber model
+> exists.
+
 The relay is a background async task inside the same Python process as
 the LangGraph runtime in Phase 1 (single-instance-per-tenant is fine).
 The loop, roughly:
@@ -402,6 +416,162 @@ expected at-least-once semantic; consumers dedupe.
   the authenticated user's JWT claims. The "report an incident" form
   in the dashboard is the same shape as the CLI command; both write to
   the same `manual_reports` table via the same API endpoint.
+
+## Amendment (delivery tracking) — per-subscriber, dead-letter, retention
+
+The original outbox section used a single `events.published_at` column,
+which forced publishing to be all-or-nothing across every in-process
+subscriber. That works for the walking skeleton but fails the moment
+there are multiple subscribers with independent failure modes — Slack
+rate-limits, PagerDuty's API blips, a memory-agent DB write times out.
+An all-or-nothing model then forces a choice between (a) re-firing to
+subscribers who already succeeded, or (b) blocking the event forever
+until every subscriber recovers. Both are wrong.
+
+### The new model
+
+**Per-subscriber delivery tracking.** A separate table records one row
+per `(event_id, subscriber)` pair, with its own attempts, backoff, and
+dead-letter state. The relay dispatches per pair, not per event. One
+slow or dead subscriber doesn't block another; retries are scoped to
+the failing pair.
+
+**`events.published_at` is retained as a derived convenience.** It's
+updated to `NOW()` when every known subscriber row for that event has
+`delivered_at IS NOT NULL`. Operators still get `WHERE published_at IS
+NULL` as a "not fully delivered yet" grep, which is worth the small
+maintenance cost.
+
+**Dead-letter after N attempts.** No infinite retry loops. A
+delivery row that hits `attempts >= 10` transitions to a terminal
+`dead_lettered` state and is excluded from the poll query. Loud
+structured logging (`event_id`, `subscriber`, `last_error`) so operators
+notice. Manual re-queue via a CLI command lands as a small follow-on,
+not chunk 2's responsibility.
+
+**Backoff.** Exponential with jitter: `next_attempt_at = NOW() + min(60s
+* 2^attempts, 1h)` plus ±20% jitter. Standard shape; no reason to
+reinvent it.
+
+**Retention/cleanup.** In-process daily task running in the same
+FastAPI + LangGraph process, not a Kubernetes CronJob. Chunk 2's whole
+point is that the events plumbing lives in one process (ADR 0006 §2);
+adding a second process for a once-a-day query would be premature
+operational complexity. Batch-archive events older than 90 days to
+`s3://<bucket>/events-archive/{tenant_id}/{YYYY-MM}/{event_id}.jsonl`,
+`DELETE` after successful S3 write, commit. Idempotent on restart —
+if the process dies mid-archive, the next run picks up because
+non-archived events are still in the table. Metrics: rows archived per
+run, oldest remaining event age. When Phase 8+ moves to multi-instance,
+this task migrates to a K8s CronJob or a leader-election-scoped task
+— one line to move.
+
+**Cadence/batch.** Poll every 1 second, batch of 100 pairs per loop.
+
+### New table
+
+Ships as `0002_event_deliveries.sql` alongside chunk 2's outbox code.
+Chunk 1's `0001_phase1_core.sql` stays exactly what shipped — this is a
+follow-on migration, not a rewrite of the first one.
+
+```sql
+CREATE TYPE event_delivery_status AS ENUM (
+    'pending',       -- awaiting first attempt or next retry
+    'delivered',     -- succeeded; delivered_at set
+    'dead_lettered'  -- attempts >= 10, terminal, needs operator action
+);
+
+CREATE TABLE event_deliveries (
+    event_id        UUID    NOT NULL REFERENCES events(event_id),
+    subscriber      TEXT    NOT NULL,   -- e.g. "slack", "in-process:memory-agent"
+    tenant_id       UUID    NOT NULL REFERENCES tenants(id),
+    status          event_delivery_status NOT NULL DEFAULT 'pending',
+    attempts        INTEGER NOT NULL DEFAULT 0,
+    next_attempt_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    delivered_at    TIMESTAMPTZ,
+    last_error      TEXT,
+    dead_lettered_at TIMESTAMPTZ,
+    created_at      TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    PRIMARY KEY (event_id, subscriber)
+);
+
+-- Poll query hits this index. Partial-indexes only the rows the relay cares
+-- about, which is a fraction of the table once most deliveries succeed.
+CREATE INDEX ix_event_deliveries_pending ON event_deliveries (next_attempt_at)
+    WHERE status = 'pending';
+
+-- Grep for operator inspection of stuck / dead-lettered deliveries.
+CREATE INDEX ix_event_deliveries_dead ON event_deliveries (tenant_id, subscriber, dead_lettered_at)
+    WHERE status = 'dead_lettered';
+```
+
+### Revised relay loop
+
+```python
+async def relay_once():
+    async with db.transaction():
+        rows = await db.fetch("""
+            SELECT ed.event_id, ed.subscriber, ed.attempts,
+                   e.event_type, e.payload, e.metadata
+              FROM event_deliveries ed
+              JOIN events e ON e.event_id = ed.event_id
+             WHERE ed.status = 'pending'
+               AND ed.next_attempt_at <= NOW()
+             ORDER BY ed.next_attempt_at
+             LIMIT 100
+               FOR UPDATE OF ed SKIP LOCKED
+        """)
+
+        for row in rows:
+            try:
+                await dispatch(row["subscriber"], row)
+                await db.execute("""
+                    UPDATE event_deliveries
+                       SET status = 'delivered', delivered_at = NOW()
+                     WHERE event_id = $1 AND subscriber = $2
+                """, row["event_id"], row["subscriber"])
+            except Exception as exc:
+                attempts = row["attempts"] + 1
+                if attempts >= 10:
+                    await mark_dead_lettered(row, exc)
+                else:
+                    await schedule_retry(row, attempts, exc)
+
+        # Best-effort: mark the parent event fully published when every
+        # subscriber row for it is delivered. Not in the same statement
+        # as above so a partial batch still makes progress.
+        await db.execute("""
+            UPDATE events e
+               SET published_at = NOW()
+             WHERE published_at IS NULL
+               AND NOT EXISTS (
+                   SELECT 1 FROM event_deliveries ed
+                    WHERE ed.event_id = e.event_id
+                      AND ed.status <> 'delivered'
+               )
+        """)
+```
+
+`FOR UPDATE OF ed SKIP LOCKED` narrows the lock to `event_deliveries`
+(joining `events` for read only). Same crash-safety property as the
+original design.
+
+### How new subscribers get their delivery rows
+
+When a new event is written to `events`, the outbox helper also inserts
+one `event_deliveries` row per currently-registered subscriber, in the
+same transaction. Adding a subscriber later means its historical
+coverage starts from the moment it registers — it doesn't retroactively
+receive old events unless someone runs a backfill script (not chunk 2).
+This matches the operational reality that a new subscriber is a new
+consumer, not an historian.
+
+### Idempotency contract unchanged
+
+Consumers still dedupe on `event_id`. At-least-once delivery is still
+the semantic. What changed: the relay no longer has to choose between
+"replay to everyone" and "block forever" — it can now retry precisely
+the pair that failed.
 
 ## References
 
