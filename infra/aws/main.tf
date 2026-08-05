@@ -72,13 +72,13 @@ module "eks" {
   # runner, a bastion) can reach the API without traversing the internet.
   # Public access stays restricted to admin_cidr_blocks — never 0.0.0.0/0,
   # enforced by that variable's validation block.
-  endpoint_private_access = true
-  endpoint_public_access  = true
+  endpoint_private_access      = true
+  endpoint_public_access       = true
   endpoint_public_access_cidrs = var.admin_cidr_blocks
 
   # Control-plane audit logging to CloudWatch. This is the EKS half of the
   # audit trail the brief asks for; CloudTrail covers the AWS-API half.
-  enabled_cluster_log_types = ["api", "audit", "authenticator", "controllerManager", "scheduler"]
+  enabled_log_types = ["api", "audit", "authenticator", "controllerManager", "scheduler"]
 
   authentication_mode = "API"
   access_entries = {
@@ -124,11 +124,11 @@ module "eks" {
 
   # Encrypts Kubernetes Secret objects at rest with a customer-managed KMS
   # key, on top of the EBS/etcd encryption AWS already does by default.
-  cluster_encryption_config = {
+  encryption_config = {
     resources = ["secrets"]
   }
 
-  cluster_addons = {
+  addons = {
     coredns                = {}
     kube-proxy             = {}
     vpc-cni                = {}

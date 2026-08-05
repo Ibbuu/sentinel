@@ -1,0 +1,81 @@
+"""Environment-variable configuration for Project Sentinel (Phase 1).
+
+All runtime configuration is read from the environment via
+``pydantic-settings``. Application settings use the ``SENTINEL_`` prefix
+(e.g. ``SENTINEL_DATABASE_URL``); ``ANTHROPIC_API_KEY`` is read unprefixed
+so it matches the convention every other tool in this repo already uses.
+
+LangSmith tracing is configured entirely through its own environment
+variables (``LANGSMITH_TRACING``, ``LANGSMITH_API_KEY``,
+``LANGSMITH_PROJECT``) as of Phase 0 — it is deliberately *not* modelled
+here, so there is nothing to remove or re-add.
+"""
+
+from functools import lru_cache
+from uuid import UUID
+
+from pydantic import AliasChoices, Field
+from pydantic_settings import BaseSettings, SettingsConfigDict
+
+from sentinel.tenancy import DEFAULT_TENANT_ID
+
+
+class Settings(BaseSettings):
+    """Process configuration, populated from the environment.
+
+    Required (no default — the process refuses to start without them):
+    ``database_url``, ``s3_bucket``, ``anthropic_api_key``. Everything else
+    has a sensible default so local and test runs stay low-ceremony.
+    """
+
+    model_config = SettingsConfigDict(
+        env_prefix="SENTINEL_",
+        env_file=".env",
+        env_file_encoding="utf-8",
+        extra="ignore",
+        case_sensitive=False,
+    )
+
+    # --- Postgres -----------------------------------------------------------
+    # One URL, one driver (psycopg v3), shared by the SQLAlchemy async engine
+    # and the LangGraph AsyncPostgresSaver checkpointer (chunk 4). Use the
+    # psycopg dialect explicitly, e.g.
+    #   postgresql+psycopg://user:pass@host:5432/sentinel
+    database_url: str
+
+    # --- Tenancy ------------------------------------------------------------
+    default_tenant_id: UUID = DEFAULT_TENANT_ID
+
+    # --- AWS / storage ------------------------------------------------------
+    s3_bucket: str
+    aws_region: str = "us-east-1"
+
+    # --- Egress -------------------------------------------------------------
+    slack_webhook_url: str | None = None
+
+    # --- Kubernetes MCP servers (ADR 0003) ----------------------------------
+    # In-cluster HTTP Services; defaults point at the sentinel-system
+    # namespace. The read-only client never gets a handle to the write URL —
+    # that separation is enforced in mcp/kubernetes.py (chunk 3), not here.
+    k8s_mcp_readonly_url: str = "http://k8s-mcp-readonly.sentinel-system.svc.cluster.local:8080"
+    k8s_mcp_write_url: str = "http://k8s-mcp-write.sentinel-system.svc.cluster.local:8080"
+
+    # --- Model --------------------------------------------------------------
+    anthropic_api_key: str = Field(
+        validation_alias=AliasChoices("ANTHROPIC_API_KEY", "SENTINEL_ANTHROPIC_API_KEY"),
+    )
+
+    # --- Logging ------------------------------------------------------------
+    log_level: str = "INFO"
+
+
+@lru_cache
+def get_settings() -> Settings:
+    """Return the process-wide settings, constructed once and cached.
+
+    Cached so the environment is read a single time. Tests that need a
+    different environment should construct :class:`Settings` directly rather
+    than relying on this accessor.
+    """
+
+    return Settings()

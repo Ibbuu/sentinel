@@ -57,7 +57,7 @@ variable "admin_cidr_blocks" {
     production one, and this variable forces a conscious choice instead.
     Find your own IP with: curl -s https://checkip.amazonaws.com
   EOT
-  type = list(string)
+  type        = list(string)
 
   validation {
     condition     = length(var.admin_cidr_blocks) > 0 && !contains(var.admin_cidr_blocks, "0.0.0.0/0")
@@ -71,6 +71,6 @@ variable "caller_access_principal_arn" {
     via an EKS access entry. Defaults to whatever `aws sts get-caller-identity`
     resolves to at apply time if left null.
   EOT
-  type    = string
-  default = null
+  type        = string
+  default     = null
 }

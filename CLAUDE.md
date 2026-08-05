@@ -50,9 +50,13 @@ Before every commit that touches code, these must pass:
 cd agents
 ruff check .
 ruff format --check .
-mypy phase0_raw_tool_calling phase0_first_langgraph_agent
+mypy phase0_raw_tool_calling phase0_first_langgraph_agent sentinel
 pytest
 ```
+
+`pytest` runs the offline unit tier only; the integration tier (real
+Postgres via testcontainers) needs Docker and runs with `pytest -m
+integration`. Both tiers run in CI.
 
 **Terraform (`infra/aws/`):**
 ```bash

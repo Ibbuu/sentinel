@@ -2,3 +2,11 @@ anthropic==0.120.2
 langgraph==1.2.10
 langchain-anthropic==1.5.3
 langsmith==0.10.14
+
+# Phase 1 data layer (chunk 1). One driver — psycopg v3 — shared by the
+# SQLAlchemy async engine and (chunk 4) the LangGraph AsyncPostgresSaver.
+sqlalchemy[asyncio]==2.0.36
+psycopg[binary]==3.2.3
+alembic==1.14.0
+pydantic==2.10.4
+pydantic-settings==2.7.1

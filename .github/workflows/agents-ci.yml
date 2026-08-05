@@ -17,7 +17,9 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  quality:
+  # Unit tier: lint, format, type-check, and the offline test suite. No
+  # Docker, no network — runs on every push and PR.
+  unit:
     runs-on: ubuntu-latest
     defaults:
       run:
@@ -35,7 +37,7 @@ jobs:
         run: pip install -r requirements.txt
 
       - name: Install dev deps
-        run: pip install ruff mypy pytest
+        run: pip install ruff mypy pytest pytest-asyncio
 
       - name: Lint (ruff check)
         run: ruff check .
@@ -44,14 +46,38 @@ jobs:
         run: ruff format --check .
 
       - name: Type check (mypy)
-        # Runs against the scripts only, not the tests. Tests use extensive
-        # monkeypatching which mypy doesn't reason about well and which adds
-        # noise without catching real bugs.
-        run: mypy phase0_raw_tool_calling phase0_first_langgraph_agent
+        # Production surface only. Tests (heavy monkeypatching) and Alembic
+        # migration scripts (dynamically typed) are excluded via pyproject.
+        run: mypy phase0_raw_tool_calling phase0_first_langgraph_agent sentinel
 
-      - name: Test
+      - name: Test (unit)
         env:
-          # Both scripts read this at import time via the anthropic client.
+          # Phase 0 scripts read this at import time via the anthropic client.
           # Tests mock every network call, so a fake value is enough.
           ANTHROPIC_API_KEY: sk-ant-fake-key-for-tests
+        # addopts already excludes the integration tier (-m "not integration").
         run: pytest -v
+
+  # Integration tier: real Postgres via testcontainers. GitHub-hosted runners
+  # ship Docker preinstalled, so testcontainers works with no extra setup.
+  integration:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: agents
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: "pip"
+          cache-dependency-path: agents/requirements-dev.txt
+
+      - name: Install deps (runtime + dev)
+        run: pip install -r requirements-dev.txt pytest
+
+      - name: Test (integration)
+        env:
+          ANTHROPIC_API_KEY: sk-ant-fake-key-for-tests
+        run: pytest -v -m integration

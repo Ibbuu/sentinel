@@ -32,8 +32,20 @@ ignore_missing_imports = true
 # than our own code.
 disallow_subclassing_any = false
 warn_return_any = false
+# pydantic-settings/pydantic models need the plugin for BaseSettings' env-only
+# construction (Settings() with no args) to typecheck under strict.
+plugins = ["pydantic.mypy"]
+# Tests use monkeypatching mypy can't reason about; migration scripts are
+# Alembic's dynamically-typed surface. Neither is our production type surface.
+exclude = ["(^|/)tests/", "(^|/)migrations/"]
 
 [tool.pytest.ini_options]
-testpaths = ["tests"]
+testpaths = ["tests", "sentinel/tests"]
 python_files = ["test_*.py"]
-addopts = "-ra --strict-markers"
+# Exclude the integration tier by default so a bare `pytest` stays offline
+# (no Docker). The integration CI job overrides this with `-m integration`.
+addopts = "-ra --strict-markers -m 'not integration'"
+asyncio_mode = "auto"
+markers = [
+    "integration: requires Docker (testcontainers Postgres); excluded from the default run",
+]
