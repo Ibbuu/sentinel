@@ -588,26 +588,47 @@ Phase 1's problem. Each gets a home:
 
 ## 11. What Claude Code should do first
 
-The order that minimizes rework:
+**The concrete, PR-sized execution plan lives in
+`docs/phase-1/task-breakdown.md`.** That file is the source of truth for
+ordering, chunk boundaries, per-chunk tests, what the operator applies,
+and the decisions to resolve in chat before each chunk starts. This
+section states the ordering *principle* the breakdown follows.
 
-1. Extend `infra/aws/` with `rds.tf` and apply.
-2. Wire `config.py`, `db/engine.py`, `db/models.py`. Run the migration.
-3. Write `events/envelope.py` + `events/catalog.py` + `events/outbox.py`
-   with unit tests. This is small and clarifies the event vocabulary
-   before the nodes start emitting them.
-4. Write `graph/state.py` — the pydantic models for `IncidentState`
-   fields. Same reason: shared vocabulary first.
-5. Write `mcp/kubernetes.py` — the two clients. Verify by hand against
-   the deployed servers (`k8s-mcp-readonly` and `k8s-mcp-write`).
-6. Write the six nodes, node-by-node, with unit tests each. Order:
-   supervisor, planner, kubernetes, risk (with interrupt), automation,
-   verification, RCA sink.
-7. Write `graph/builder.py` — assemble the StateGraph.
-8. Write `api/app.py` + routes + startup routine. Test with the CLI
-   before writing e2e tests.
-9. Write the CLI (`cli/main.py` + commands).
-10. Write the alertmanager ingester and the Slack egress adapter.
-11. Write the e2e acceptance-criteria tests. Run them.
+The original ordering here optimized for *shortest path to something
+running*, which assumed same-machine execution. Under the agreed
+**write-here / apply-there** split — Claude Code produces reviewable
+artifacts; the operator runs everything that costs money or touches real
+infrastructure — the right optimization is **shortest path to something
+Claude Code can validate offline.** So:
+
+- **Offline-testable code first** — provable with unit tests +
+  testcontainers Postgres, no cloud, no live cluster.
+- **Cloud artifacts written but not applied** — Terraform (`rds.tf`,
+  `s3.tf`), Helm values (`k8s/mcp-servers/`), and K8s manifests are
+  produced as reviewable files; the operator applies them when a chunk
+  actually needs them live.
+- **MCP + live-cluster work deferred** to the chunk that builds the
+  Kubernetes node, not up front.
+
+The six chunks, in order:
+
+1. **Foundations** — `config.py`, `tenancy.py`, `db/engine.py`,
+   `db/models.py`, `db/repository.py`, migration `0001_phase1_core.sql`.
+   `rds.tf` + `s3.tf` written but not applied.
+2. **Events** — `events/envelope.py` + `catalog.py` + `outbox.py` +
+   `relay.py`, the in-process subscriber registry + `egress/base.py`,
+   `graph/state.py`, and the events retention/cleanup job.
+3. **Investigation nodes + MCP** — `mcp/kubernetes.py`, the supervisor /
+   planner / kubernetes nodes, a partial `graph/builder.py`, and the
+   `k8s/mcp-servers/` Helm artifacts (written, not applied).
+4. **Decision nodes + full graph** — risk (with `interrupt()`),
+   automation, verification, RCA sink, and the completed `graph/builder.py`
+   compiled with the checkpointer.
+5. **API + CLI + integrations** — `api/app.py` + routes + startup routine,
+   the alertmanager + manual ingesters, the Slack egress adapter, the
+   `sentinel` CLI, and the `k8s/observability/` Alertmanager rule.
+6. **E2E + deploy** — the three §9 acceptance scenarios, ExternalSecrets,
+   RDS rotation, and the operator's apply/run of all live infrastructure.
 
 Bring anything ambiguous back to chat. Don't invent architecture inside
 the implementation.

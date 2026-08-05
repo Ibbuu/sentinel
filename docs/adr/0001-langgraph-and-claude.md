@@ -2,6 +2,13 @@
 
 **Status:** Accepted (Phase 0)
 **Date:** 2026-01
+**Amended:** 2026-08 (during Phase 1 planning) — leaf-agent autonomy
+switched from Claude Agent SDK to LangGraph's `create_react_agent` +
+`langchain-mcp-adapters`. The core decision (LangGraph + Claude,
+provider-swappable through `langchain-anthropic`) is unchanged; only the
+mechanism for in-node autonomy changed. Amendment made in-place because it
+resolves a contradiction with `CLAUDE.md` before the code that would have
+depended on it exists. See the *Amendment* section below for the reasoning.
 
 ## Context
 
@@ -20,9 +27,12 @@ control-flow systems solving the same problem.
 model for every agent node.
 
 **Leaf-agent autonomy:** agents that need to explore multiple tool calls
-within a single turn wrap that sub-loop in the Claude Agent SDK rather than
-in a hand-rolled ReAct loop. The supervisor still only sees each as a
-single LangGraph node.
+within a single turn (Kubernetes agent walking through pod state, Logging
+agent grepping through streams) wrap that sub-loop in **LangGraph's
+`create_react_agent`** with tools sourced through **`langchain-mcp-adapters`**.
+The supervisor still only sees each as a single LangGraph node — the ReAct
+sub-loop is an implementation detail inside it. See the *Amendment*
+section below for why this differs from the earliest draft of this ADR.
 
 ## Consequences
 
@@ -30,8 +40,9 @@ single LangGraph node.
 delegation, which hides the loop). Built-in checkpointer supports Phase 1's
 human-approval interrupt without restructuring. Claude's tool-call
 reliability matters for a system that takes real actions on real
-infrastructure. MCP is first-class in the Agent SDK, which matches the
-"prefer MCP over vendor SDKs" principle from the architecture doc.
+infrastructure. MCP is first-class through `langchain-mcp-adapters`, which
+matches the "prefer MCP over vendor SDKs" principle from the architecture
+doc.
 
 **Negative / risks.** LangGraph has a steeper learning curve than CrewAI —
 mitigated by the Phase 0 exercises. Provider lock-in — mitigated by keeping
@@ -48,7 +59,45 @@ LiteLLM later is a config change, not a rewrite.
 - **Raw Anthropic SDK, no framework:** exactly what Phase 0's `raw_agent.py`
   exercise builds, precisely to show why it doesn't scale to 15 agents.
 
+## Amendment (2026-08) — leaf-agent autonomy mechanism
+
+The original draft of this ADR named the **Claude Agent SDK** as the
+mechanism for leaf-agent autonomous tool-use loops (Kubernetes agent,
+Logging agent, etc). During Phase 1 planning that created a real
+contradiction with `CLAUDE.md`'s rule *"no direct `anthropic` imports
+outside Phase 0; model access is through `langchain-anthropic`."* Both
+statements were written truthfully at the time; the collision only
+became visible once we were about to write the Kubernetes node's
+sub-loop.
+
+The right resolution is to swap the mechanism, not weaken the rule:
+
+- **LangGraph's `create_react_agent`** gives us the exact capability we
+  wanted from the Agent SDK — multi-tool autonomous exploration inside a
+  single supervisor-visible node — while staying inside the
+  `langchain-anthropic` boundary the rule mandates.
+- **`langchain-mcp-adapters`** turns MCP server tool lists into
+  `langchain` tools directly. The read-only and write-scoped Kubernetes
+  MCP server instances from ADR 0003 plug in without any Anthropic-SDK
+  imports.
+- The Kubernetes node is literally a ReAct pattern (see evidence →
+  decide next tool → repeat), so `create_react_agent` is the honest name
+  for what we're building. Naming it "Claude Agent SDK" was aspirational
+  jargon that added a dependency without adding capability.
+- Removes one dependency (`claude-agent-sdk`) and eliminates a class of
+  "which SDK do I import here" confusion for every future node that
+  might otherwise reach for it.
+
+The *decision* this ADR records (LangGraph as orchestration, Claude as
+default model, provider-swappable through `langchain-anthropic`) is
+unchanged. Only the leaf-autonomy mechanism changed, so this is an
+in-place amendment rather than a superseding ADR.
+
 ## References
 
 - Architecture doc §2 (AI / LLM Stack Decision)
 - `agents/README.md` (Phase 0 comparison)
+- `CLAUDE.md` (the `langchain-anthropic`-only rule this amendment reconciles)
+- ADR 0003 (Kubernetes MCP server — the tool source the ReAct sub-loop
+  will consume via `langchain-mcp-adapters`)
+- Phase 1 design doc §4.3 (Kubernetes node contract)
