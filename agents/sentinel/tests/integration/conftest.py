@@ -13,9 +13,10 @@ from pathlib import Path
 import pytest
 from alembic import command
 from alembic.config import Config
-from sqlalchemy.ext.asyncio import AsyncEngine, create_async_engine
+from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, create_async_engine
 
 import sentinel.db as sentinel_db
+from sentinel.db.engine import create_session_factory
 
 MIGRATIONS_DIR = Path(sentinel_db.__file__).parent / "migrations"
 
@@ -58,3 +59,14 @@ async def migrated_async_engine(postgres_url: str) -> AsyncIterator[AsyncEngine]
     finally:
         await engine.dispose()
         command.downgrade(cfg, "base")
+
+
+@pytest.fixture
+async def db_session(migrated_async_engine: AsyncEngine) -> AsyncIterator[AsyncSession]:
+    """An AsyncSession built the way production does — via the shared session
+    factory (expire_on_commit=False), so committed ORM objects stay readable
+    without a sync lazy-reload (which would raise MissingGreenlet)."""
+
+    factory = create_session_factory(migrated_async_engine)
+    async with factory() as session:
+        yield session

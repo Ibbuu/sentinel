@@ -32,9 +32,10 @@ ignore_missing_imports = true
 # than our own code.
 disallow_subclassing_any = false
 warn_return_any = false
-# pydantic-settings/pydantic models need the plugin for BaseSettings' env-only
-# construction (Settings() with no args) to typecheck under strict.
-plugins = ["pydantic.mypy"]
+# The pydantic.mypy plugin is deliberately NOT enabled: it enforces pydantic
+# constructor argument names globally, which flags the phase0 langchain code's
+# use of aliases (e.g. ChatAnthropic(model_name=...)). BaseSettings' env-only
+# construction is handled with a single targeted ignore in config.py instead.
 # Tests use monkeypatching mypy can't reason about; migration scripts are
 # Alembic's dynamically-typed surface. Neither is our production type surface.
 exclude = ["(^|/)tests/", "(^|/)migrations/"]

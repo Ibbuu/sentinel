@@ -78,4 +78,6 @@ def get_settings() -> Settings:
     than relying on this accessor.
     """
 
-    return Settings()
+    # Required fields are populated from the environment by pydantic-settings,
+    # not passed positionally — mypy can't see that, hence the ignore.
+    return Settings()  # type: ignore[call-arg]
