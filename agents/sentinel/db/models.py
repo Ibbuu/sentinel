@@ -27,7 +27,7 @@ from sqlalchemy import (
     Uuid,
     func,
 )
-from sqlalchemy.dialects.postgresql import ARRAY, JSONB
+from sqlalchemy.dialects.postgresql import ARRAY, ENUM, JSONB
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
 
@@ -222,8 +222,49 @@ class Event(TenantScoped, Base):
     published_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
 
 
-#: Every table name the migration is expected to create. Used by the unit
-#: test that proves the ORM covers the full ADR 0004 table set.
+# The event_delivery_status ENUM type is created by the 0002 migration;
+# create_type=False so the ORM references it without trying to (re)create it.
+event_delivery_status = ENUM(
+    "pending",
+    "delivered",
+    "dead_lettered",
+    name="event_delivery_status",
+    create_type=False,
+)
+
+
+class EventDelivery(TenantScoped, Base):
+    """Per-subscriber delivery tracking for the outbox relay (ADR 0004
+    amendment). One row per ``(event_id, subscriber)`` pair the outbox
+    committed to deliver, with its own attempts, backoff, and dead-letter
+    state. The 0002 migration owns this table's DDL.
+    """
+
+    __tablename__ = "event_deliveries"
+
+    event_id: Mapped[UUID] = mapped_column(
+        Uuid, ForeignKey("events.event_id", ondelete="CASCADE"), primary_key=True
+    )
+    subscriber: Mapped[str] = mapped_column(Text, primary_key=True)
+    status: Mapped[str] = mapped_column(
+        event_delivery_status, nullable=False, server_default="pending"
+    )
+    attempts: Mapped[int] = mapped_column(Integer, nullable=False, server_default="0")
+    next_attempt_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now()
+    )
+    delivered_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    last_error: Mapped[str | None] = mapped_column(Text, nullable=True)
+    dead_lettered_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now()
+    )
+
+
+#: Every table name the migrations are expected to create. Used by the unit
+#: test that proves the ORM covers the full ADR 0004 table set (0001 + 0002).
 ALL_TABLES: tuple[str, ...] = (
     "tenants",
     "incidents",
@@ -236,4 +277,5 @@ ALL_TABLES: tuple[str, ...] = (
     "remediations",
     "verifications",
     "events",
+    "event_deliveries",
 )

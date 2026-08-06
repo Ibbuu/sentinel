@@ -1,0 +1,87 @@
+"""The LangGraph incident state (design §3.1).
+
+``IncidentState`` is the graph's single source of control-flow truth. The
+referenced models carry *pointers* — ids and small scalars — not blobs; the
+row each id points at lives in Postgres and is the source of truth. This
+keeps checkpointer state lean.
+
+Shipped in chunk 2 as shared vocabulary before the nodes that populate it
+(chunks 3–4) are written.
+"""
+
+from typing import Annotated, Any, Literal, TypedDict
+from uuid import UUID
+
+from langchain_core.messages import AnyMessage
+from langgraph.graph.message import add_messages
+from pydantic import BaseModel, Field
+
+
+class TriggerRef(BaseModel):
+    kind: Literal["alert", "manual"]
+    payload: dict[str, Any] = Field(default_factory=dict)
+
+
+class Plan(BaseModel):
+    plan_id: UUID
+    steps: list[str]
+
+
+class EvidenceRef(BaseModel):
+    evidence_id: UUID
+    source: str
+    tool_name: str
+
+
+class Hypothesis(BaseModel):
+    hypothesis_id: UUID
+    description: str
+    confidence: float
+
+
+class ProposedAction(BaseModel):
+    action_type: str
+    action_input: dict[str, Any] = Field(default_factory=dict)
+
+
+class ApprovalDecision(BaseModel):
+    approval_id: UUID
+    decision: Literal["approved", "rejected"]
+    decided_by: str
+    notes: str | None = None
+
+
+class RemediationResult(BaseModel):
+    remediation_id: UUID
+    status: str
+
+
+class VerificationResult(BaseModel):
+    verification_id: UUID
+    outcome: str
+
+
+class IncidentState(TypedDict):
+    """The graph state (design §3.1). A ``TypedDict`` — each key is a
+    LangGraph channel; nodes return partial updates and the ``messages``
+    channel uses the ``add_messages`` reducer. The value types are the
+    pydantic pointer models above."""
+
+    tenant_id: UUID
+    incident_id: UUID
+    correlation_id: UUID
+
+    # Populated by the trigger (Alertmanager or manual).
+    trigger: TriggerRef
+
+    # Populated by nodes as they run.
+    plan: Plan | None
+    evidence: list[EvidenceRef]
+    hypothesis: Hypothesis | None
+    proposed_action: ProposedAction | None
+    approval: ApprovalDecision | None
+    remediation_result: RemediationResult | None
+    verification_result: VerificationResult | None
+
+    # LLM message history.
+    messages: Annotated[list[AnyMessage], add_messages]

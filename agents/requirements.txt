@@ -10,3 +10,8 @@ psycopg[binary]==3.2.3
 alembic==1.14.0
 pydantic==2.10.4
 pydantic-settings==2.7.1
+
+# Phase 1 events layer (chunk 2). structlog for structured logging (design
+# §10); boto3 for the retention job's S3 archive.
+structlog==24.4.0
+boto3==1.35.80
