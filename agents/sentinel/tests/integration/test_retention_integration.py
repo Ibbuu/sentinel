@@ -94,6 +94,9 @@ async def test_retention_is_idempotent_on_restart(db_session: AsyncSession) -> N
 
 async def test_archive_failure_leaves_the_row(db_session: AsyncSession) -> None:
     old = _old_event(days=200)
+    # Capture the id now: rollback (below) expires every ORM object, so reading
+    # old.event_id afterwards would trigger a sync lazy-load in async context.
+    event_id = old.event_id
     db_session.add(old)
     await db_session.commit()
 
@@ -101,7 +104,7 @@ async def test_archive_failure_leaves_the_row(db_session: AsyncSession) -> None:
         await archive_old_events(db_session, _FakeArchiver(fail=True), now=utcnow())
     await db_session.rollback()
 
-    assert await _event_count(db_session, old.event_id) == 1
+    assert await _event_count(db_session, event_id) == 1
 
 
 async def test_delete_cascades_to_delivery_rows(db_session: AsyncSession) -> None:
