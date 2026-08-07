@@ -7,18 +7,61 @@ these modules in a unit-only run (where testcontainers isn't installed)
 does not fail.
 """
 
-from collections.abc import AsyncIterator, Iterator
+from collections.abc import AsyncIterator, Callable, Iterator, Sequence
 from pathlib import Path
+from uuid import UUID, uuid4
 
 import pytest
 from alembic import command
 from alembic.config import Config
-from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, create_async_engine
+from langchain_core.language_models import BaseChatModel
+from langchain_core.messages import BaseMessage
+from langchain_core.outputs import ChatGeneration, ChatResult
+from langchain_core.tools import BaseTool, tool
+from sqlalchemy.ext.asyncio import (
+    AsyncEngine,
+    AsyncSession,
+    async_sessionmaker,
+    create_async_engine,
+)
 
 import sentinel.db as sentinel_db
 from sentinel.db.engine import create_session_factory
+from sentinel.db.repository import TenantScopedRepository
+from sentinel.tenancy import DEFAULT_TENANT_ID
 
 MIGRATIONS_DIR = Path(sentinel_db.__file__).parent / "migrations"
+
+
+class FakeToolCallingModel(BaseChatModel):
+    """A chat model create_react_agent accepts: ``bind_tools`` returns self,
+    and it emits a preset sequence of messages (JSON plans for the planner,
+    tool-call messages for the kubernetes agent)."""
+
+    responses: list[BaseMessage]
+    i: int = 0
+
+    def _generate(self, messages, stop=None, run_manager=None, **kwargs) -> ChatResult:  # type: ignore[no-untyped-def]
+        message = self.responses[self.i]
+        self.i += 1
+        return ChatResult(generations=[ChatGeneration(message=message)])
+
+    def bind_tools(self, tools, **kwargs):  # type: ignore[no-untyped-def]
+        return self
+
+    @property
+    def _llm_type(self) -> str:
+        return "fake-tool-calling"
+
+
+class FakeK8sClient:
+    """Stand-in for KubernetesMCPClient — returns preset tools, no MCP."""
+
+    def __init__(self, tools: Sequence[BaseTool]) -> None:
+        self._tools = list(tools)
+
+    async def get_tools(self) -> list[BaseTool]:
+        return self._tools
 
 
 def alembic_config(url: str) -> Config:
@@ -70,3 +113,55 @@ async def db_session(migrated_async_engine: AsyncEngine) -> AsyncIterator[AsyncS
     factory = create_session_factory(migrated_async_engine)
     async with factory() as session:
         yield session
+
+
+@pytest.fixture
+def session_factory(
+    migrated_async_engine: AsyncEngine,
+) -> async_sessionmaker[AsyncSession]:
+    """The production-style session factory the nodes open their own
+    transactions from (separate from ``db_session``, which tests read with)."""
+    return create_session_factory(migrated_async_engine)
+
+
+@pytest.fixture
+async def incident(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> tuple[UUID, UUID]:
+    """Create an incident (child rows FK to it) and return
+    ``(incident_id, correlation_id)``."""
+    async with session_factory() as session, session.begin():
+        repo = TenantScopedRepository(session, DEFAULT_TENANT_ID)
+        row = await repo.add_incident(
+            correlation_id=uuid4(),
+            status="investigating",
+            alert_source="alertmanager",
+            alert_payload={"alertname": "PodDown"},
+        )
+        return (row.id, row.correlation_id)
+
+
+@pytest.fixture
+def make_chat_model() -> Callable[[Sequence[BaseMessage]], FakeToolCallingModel]:
+    def _make(responses: Sequence[BaseMessage]) -> FakeToolCallingModel:
+        return FakeToolCallingModel(responses=list(responses))
+
+    return _make
+
+
+@pytest.fixture
+def sample_tool() -> BaseTool:
+    @tool
+    def get_pod_status(pod_name: str) -> str:
+        """Get the status of a pod."""
+        return f"pod {pod_name}: CrashLoopBackOff (OOMKilled)"
+
+    return get_pod_status
+
+
+@pytest.fixture
+def make_k8s_client() -> Callable[[Sequence[BaseTool]], FakeK8sClient]:
+    def _make(tools: Sequence[BaseTool]) -> FakeK8sClient:
+        return FakeK8sClient(tools)
+
+    return _make

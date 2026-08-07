@@ -15,3 +15,11 @@ pydantic-settings==2.7.1
 # §10); boto3 for the retention job's S3 archive.
 structlog==24.4.0
 boto3==1.35.80
+
+# Phase 1 agent graph (chunk 3). langchain-mcp-adapters bridges MCP server
+# tools into langchain tools for the create_react_agent loop (ADR 0001
+# amendment). mcp is pinned explicitly because langchain-mcp-adapters doesn't
+# bound it, and mcp >= 1.13 renamed streamablehttp_client, breaking 0.2.2's
+# import. Re-run the tool-bridge tests after any bump of either pin.
+langchain-mcp-adapters==0.2.2
+mcp==1.12.4

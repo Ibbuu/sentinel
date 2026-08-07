@@ -1,0 +1,129 @@
+"""Kubernetes investigation node (design §4.3).
+
+Runs a ``create_react_agent`` tool loop over the **read-only** MCP tools
+(ADR 0001 amendment). Each tool call is recorded as one ``evidence`` row +
+``EvidenceCollected`` event by an :class:`_EvidenceRecorder` callback — the
+honest way to satisfy "every tool call and its result is persisted before
+returning", independent of how the ReAct loop is structured internally.
+Failed tool calls are recorded too, with an ``error`` payload.
+
+The recorder keys on the callback ``run_id`` (captured at ``on_tool_start``)
+so a name/input is always available at ``on_tool_end``/``on_tool_error`` even
+if a LangChain minor version stops passing them there.
+"""
+
+import warnings
+from typing import Any
+from uuid import UUID
+
+from langchain_core.callbacks import AsyncCallbackHandler
+from langchain_core.messages import HumanMessage
+from langgraph.prebuilt import ToolNode, create_react_agent
+
+from sentinel.db.repository import TenantScopedRepository
+from sentinel.events.catalog import EventType, build_event
+from sentinel.events.outbox import emit
+from sentinel.graph.deps import ReadOnlyNodeDeps
+from sentinel.graph.state import EvidenceRef, IncidentState
+
+
+def _content_of(output: Any) -> Any:
+    """A JSON-serializable view of a tool result (usually a ToolMessage)."""
+    content = getattr(output, "content", output)
+    if isinstance(content, str | int | float | bool) or content is None:
+        return content
+    return str(content)
+
+
+class _EvidenceRecorder(AsyncCallbackHandler):
+    def __init__(self, deps: ReadOnlyNodeDeps, incident_id: UUID, correlation_id: UUID) -> None:
+        self._deps = deps
+        self._incident_id = incident_id
+        self._correlation_id = correlation_id
+        self._pending: dict[str, tuple[str, str]] = {}
+        self.evidence: list[EvidenceRef] = []
+
+    async def on_tool_start(
+        self,
+        serialized: dict[str, Any],
+        input_str: str,
+        *,
+        run_id: UUID,
+        **kwargs: Any,
+    ) -> None:
+        name = (serialized or {}).get("name") or kwargs.get("name") or "unknown"
+        self._pending[str(run_id)] = (name, input_str)
+
+    async def on_tool_end(self, output: Any, *, run_id: UUID, **kwargs: Any) -> None:
+        name, input_str = self._pending.pop(str(run_id), (kwargs.get("name") or "unknown", ""))
+        # With handle_tool_errors=True a tool failure normally arrives at
+        # on_tool_error; the status check is defence against a future version
+        # routing caught errors here as an error-status ToolMessage instead.
+        if getattr(output, "status", None) == "error":
+            await self._record(name, {"input": input_str, "error": _content_of(output)})
+        else:
+            await self._record(name, {"input": input_str, "output": _content_of(output)})
+
+    async def on_tool_error(self, error: BaseException, *, run_id: UUID, **kwargs: Any) -> None:
+        name, input_str = self._pending.pop(str(run_id), (kwargs.get("name") or "unknown", ""))
+        await self._record(name, {"input": input_str, "error": str(error)})
+
+    async def _record(self, tool_name: str, payload: dict[str, Any]) -> None:
+        async with self._deps.session_factory() as session, session.begin():
+            repo = TenantScopedRepository(session, self._deps.tenant_id)
+            row = await repo.add_evidence(
+                incident_id=self._incident_id,
+                source="kubernetes",
+                tool_name=tool_name,
+                payload=payload,
+            )
+            evidence_id = row.id
+            event = build_event(
+                EventType.EVIDENCE_COLLECTED,
+                tenant_id=self._deps.tenant_id,
+                correlation_id=self._correlation_id,
+                aggregate_type="evidence",
+                aggregate_id=evidence_id,
+                payload={
+                    "evidence_id": str(evidence_id),
+                    "incident_id": str(self._incident_id),
+                    "source": "kubernetes",
+                    "tool_name": tool_name,
+                },
+                actor="kubernetes-agent",
+            )
+            await emit(session, event, self._deps.registry)
+        self.evidence.append(
+            EvidenceRef(evidence_id=evidence_id, source="kubernetes", tool_name=tool_name)
+        )
+
+
+def _brief(state: IncidentState) -> str:
+    plan = state.get("plan")
+    steps = plan.steps if plan is not None else []
+    trigger = state["trigger"]
+    lines = "\n".join(f"- {step}" for step in steps)
+    return (
+        f"Investigate this incident. Trigger: {trigger.kind} — {trigger.payload}.\n"
+        f"Investigation plan:\n{lines}\n"
+        "Use the available read-only tools to gather evidence, then summarize "
+        "the likely root cause."
+    )
+
+
+async def kubernetes(state: IncidentState, deps: ReadOnlyNodeDeps) -> dict[str, Any]:
+    tools = await deps.k8s_readonly.get_tools()
+    with warnings.catch_warnings():
+        # create_react_agent is deprecated in LangGraph V1 (moves to
+        # langchain.agents.create_agent in V2); it still works on our pin.
+        warnings.simplefilter("ignore")
+        # handle_tool_errors=True so one failed MCP call is recorded as
+        # evidence (via on_tool_error) without aborting the whole investigation.
+        agent = create_react_agent(deps.chat_model, ToolNode(tools, handle_tool_errors=True))
+
+    recorder = _EvidenceRecorder(deps, state["incident_id"], state["correlation_id"])
+    result = await agent.ainvoke(
+        {"messages": [HumanMessage(_brief(state))]},
+        config={"callbacks": [recorder]},
+    )
+    return {"evidence": recorder.evidence, "messages": result["messages"]}

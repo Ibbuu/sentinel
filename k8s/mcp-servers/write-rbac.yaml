@@ -1,0 +1,32 @@
+# Least-privilege RBAC for the write-scoped Kubernetes MCP server (ADR 0003).
+# A namespaced Role in online-boutique — NOT a ClusterRole — granting only the
+# verbs Phase 1 remediations need: delete a pod (its Deployment recreates it),
+# and patch/scale a Deployment. Bound to the k8s-mcp-write ServiceAccount,
+# which lives in sentinel-system (a RoleBinding may reference a subject in
+# another namespace).
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: k8s-mcp-write
+  namespace: online-boutique
+rules:
+  - apiGroups: [""]
+    resources: ["pods"]
+    verbs: ["get", "list", "delete"]
+  - apiGroups: ["apps"]
+    resources: ["deployments", "deployments/scale"]
+    verbs: ["get", "list", "patch", "update"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: k8s-mcp-write
+  namespace: online-boutique
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: k8s-mcp-write
+subjects:
+  - kind: ServiceAccount
+    name: k8s-mcp-write
+    namespace: sentinel-system

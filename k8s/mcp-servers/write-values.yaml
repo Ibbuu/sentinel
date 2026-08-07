@@ -1,0 +1,39 @@
+# Helm values for the write-scoped Kubernetes MCP server (ADR 0003).
+# Consumed by the Automation node, only after Risk & Approval grants approval.
+# This instance is NOT read-only, but its ServiceAccount (write-rbac.yaml) is
+# scoped to the online-boutique namespace and to the specific verbs Phase 1
+# remediations need (delete pod, patch/scale deployment) — the least-privilege
+# half of "read-only by default; approval before any write".
+#
+# WRITTEN, NOT APPLIED. Install per k8s/mcp-servers/README.md.
+
+# Service name must resolve to SENTINEL_K8S_MCP_WRITE_URL's host.
+fullnameOverride: k8s-mcp-write
+
+replicaCount: 1
+
+ingress:
+  enabled: false
+
+service:
+  type: ClusterIP
+  port: 8080
+
+serviceAccount:
+  create: true
+  name: k8s-mcp-write
+
+# Namespace-scoped Role/RoleBinding in write-rbac.yaml, not the chart's RBAC.
+rbac:
+  create: false
+
+# Write tools stay registered (no read_only), but RBAC is what actually bounds
+# them to online-boutique. "core" carries the workload operations we need.
+config:
+  read_only: false
+  toolsets:
+    - core
+
+metrics:
+  serviceMonitor:
+    enabled: false

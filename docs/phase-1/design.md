@@ -256,9 +256,9 @@ outside is a design change and belongs in a new ADR.
 
 - **Input:** `IncidentState`.
 - **Output:** unchanged state; routes to next node via return.
-- **Side effects:** emits `PlanGenerated` on first visit if it decided to
-  produce a plan (in Phase 1 this always happens — the planner is
-  always the next node). No DB writes here beyond the event.
+- **Side effects:** none in Phase 1. The Supervisor writes no aggregate row,
+  so — per the rule that the node writing the row emits the event — it emits
+  nothing. Routing only.
 - **MCP tools:** none.
 - **Invariants:**
   - Never calls the LLM in Phase 1 (routing is deterministic).
@@ -269,8 +269,8 @@ outside is a design change and belongs in a new ADR.
 
 - **Input:** `IncidentState` with `trigger`.
 - **Output:** `IncidentState` with `plan` set.
-- **Side effects:** creates a row in `plans`; emits `PlanGenerated` (the
-  supervisor already logged the intent — this is the concrete plan).
+- **Side effects:** creates a row in `plans`; emits `PlanGenerated` in the
+  same transaction (the Planner is the only node that emits it).
 - **MCP tools:** none. Uses the LLM directly for planning.
 - **Invariants:**
   - Plan is always at most 3 steps in Phase 1. LLM prompt enforces this.
@@ -372,7 +372,7 @@ in-process subscribers.
 
 ```
 AlertReceived            (alertmanager ingester)
-IncidentCreated          (supervisor entry)
+IncidentCreated          (alertmanager ingester)
 PlanGenerated            (planner)
 EvidenceCollected × N    (kubernetes)
 HypothesisGenerated      (risk)

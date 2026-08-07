@@ -1,0 +1,33 @@
+# Least-privilege RBAC for the read-only Kubernetes MCP server (ADR 0003).
+# Cluster-wide get/list/watch on exactly the kinds Phase 1 investigation
+# touches — no write verbs anywhere. Bound to the k8s-mcp-readonly
+# ServiceAccount the Helm release creates in sentinel-system.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: k8s-mcp-readonly
+rules:
+  - apiGroups: [""]
+    resources: ["pods", "pods/log", "events", "services", "nodes", "namespaces"]
+    verbs: ["get", "list", "watch"]
+  - apiGroups: ["apps"]
+    resources: ["deployments", "replicasets", "statefulsets", "daemonsets"]
+    verbs: ["get", "list", "watch"]
+  # Chaos Mesh fault-injection CRDs — investigation reads these; later phases
+  # manage them via the write instance.
+  - apiGroups: ["chaos-mesh.org"]
+    resources: ["podchaos"]
+    verbs: ["get", "list", "watch"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: k8s-mcp-readonly
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: k8s-mcp-readonly
+subjects:
+  - kind: ServiceAccount
+    name: k8s-mcp-readonly
+    namespace: sentinel-system

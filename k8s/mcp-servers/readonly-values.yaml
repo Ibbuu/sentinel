@@ -1,0 +1,49 @@
+# Helm values for the read-only Kubernetes MCP server (ADR 0003).
+# Consumed by the Kubernetes investigation node — read-only, cluster-wide
+# get/list/watch. Read-only is enforced two ways: `read_only = true` (the
+# server does not even register write tools) AND a scoped ServiceAccount
+# (readonly-rbac.yaml) with only get/list/watch. Either alone would be a
+# single setting away from wrong; together they're the honest boundary.
+#
+# WRITTEN, NOT APPLIED. Install per k8s/mcp-servers/README.md.
+#
+# NOTE (ADR 0003 correction): the ADR named "core and observability"
+# toolsets, but the server has no "observability" toolset. Its toolsets are
+# config, core, helm, kcp, kiali, kubevirt, netobserv, tekton. "core"
+# (standard Kubernetes operations: pods, events, logs, deployments) is what
+# Phase 1's pod-failure investigation needs.
+
+# Service name must resolve to SENTINEL_K8S_MCP_READONLY_URL's host.
+fullnameOverride: k8s-mcp-readonly
+
+replicaCount: 1
+
+# In-cluster only — this is a server-to-server Service, not internet-facing.
+ingress:
+  enabled: false
+
+service:
+  type: ClusterIP
+  port: 8080
+
+serviceAccount:
+  create: true
+  name: k8s-mcp-readonly
+
+# We supply our own least-privilege ClusterRole in readonly-rbac.yaml, so the
+# chart should not create its own (broader) RBAC.
+rbac:
+  create: false
+
+# Server config → rendered into config.toml. read_only unregisters every
+# write tool; toolsets narrows the exposed surface.
+config:
+  read_only: true
+  toolsets:
+    - core
+
+# Scrape /metrics with a ServiceMonitor once Prometheus is in the cluster
+# (Phase 2). The /stats endpoint rides along with telemetry.
+metrics:
+  serviceMonitor:
+    enabled: false
