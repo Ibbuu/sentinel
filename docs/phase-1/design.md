@@ -289,9 +289,12 @@ outside is a design change and belongs in a new ADR.
   the write server isn't even in this node's tool set.
 - **Invariants:**
   - Every tool call and its result is persisted before returning.
-  - Uses the Claude Agent SDK inside this node for the multi-tool
-    autonomous sub-loop (ADR 0001) — the supervisor only sees one node
-    finish.
+  - Uses LangGraph's `create_react_agent` inside this node for the
+    multi-tool autonomous sub-loop (ADR 0001 amendment) — the supervisor
+    only sees one node finish.
+  - Failed MCP calls become error-payload evidence rows, not exceptions,
+    because a partial investigation is more useful than an aborted one
+    (`ToolNode(handle_tool_errors=True)`).
 
 ### 4.4 Risk (with human interrupt)
 

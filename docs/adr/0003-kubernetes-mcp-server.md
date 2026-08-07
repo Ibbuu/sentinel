@@ -2,6 +2,15 @@
 
 **Status:** Accepted (Phase 1)
 **Date:** 2026-08
+**Amended:** 2026-08 (during chunk 3) — the toolset names
+`"observability"` and `"workload management"` named in the original
+*Implementation notes* don't exist on the server. Real correction: Phase
+1 uses the `core` toolset for both instances, with the read-only vs.
+write distinction enforced by the `--read-only` server flag alone. The
+per-instance modular-toolset story from the original decision degrades
+to "flag-only" for Phase 1 and is re-evaluated when/if the upstream
+server exposes finer-grained toolsets. See the *Amendment (toolset
+reality check)* section below.
 
 ## Context
 
@@ -96,7 +105,9 @@ against this project's specific requirements.
 - **Deploy via the official Helm chart** into the `sentinel-system`
   namespace (restricted Pod Security Admission, already created in Phase 0
   by `k8s/security/namespaces.yaml`).
-- **Two Helm releases:**
+- **Two Helm releases** (see *Amendment (toolset reality check)* below —
+  the toolset names in these bullets are wrong; kept here to preserve
+  the reasoning that led to the correction):
   - `k8s-mcp-readonly` — `--read-only` on, "core" and "observability"
     toolsets. Bound to a ServiceAccount with cluster-wide `get`/`list`/
     `watch` on the resource kinds we care about (pods, deployments, events,
@@ -109,6 +120,46 @@ against this project's specific requirements.
   for editor integrations, not server-to-server.
 - **Observability:** enable the `/stats` endpoint and scrape from
   Prometheus (this ties into Phase 2's Monitoring agent naturally).
+
+## Amendment (toolset reality check) — 2026-08
+
+Discovered during chunk 3 while writing the Helm values files against
+the real upstream chart: the toolset names `"observability"` and
+`"workload management"` in the original *Implementation notes* don't
+exist on the server. That was my error — I named toolsets that a
+capable server *ought* to expose rather than ones the server actually
+exposes.
+
+**Actual state.** The server exposes several toolsets (`config`, `core`,
+`helm`, `kcp`, `kiali`, `kubevirt`, `netobserv`, `tekton`); `core` is the
+one that covers what we need for Phase 1: pod/deployment/service/event
+inspection for the read-only instance, plus mutating operations
+(delete, scale, patch) for the write instance. Crucially, none of these
+toolsets split core Kubernetes CRUD into read-only vs. write — `core`
+bundles both — so a toolset diff cannot separate the two instances.
+Read-only vs. write is enforced by the server-side `--read-only` flag
+alone; both instances run the `core` toolset.
+
+**Consequence for the original argument.** ADR 0003 argued that
+"modular toolsets" gave us a per-instance least-privilege boundary at
+the MCP layer. That argument degrades for Phase 1: our boundary is
+enforced by the `--read-only` flag *and* by the RBAC bindings on each
+instance's ServiceAccount, not by a toolset diff between the two
+instances. The `--read-only` flag is real (destructive tool names
+literally don't register when it's on), so the enforcement is still
+honest — just simpler than the ADR originally described. RBAC does the
+heavier lifting.
+
+**When to revisit.** If the upstream server later splits `core`'s read
+and write operations into separate toolsets, we can tighten the two
+instances' surfaces further at the toolset layer. Until then, `core` +
+`--read-only` for read-only and `core` alone for write is the honest
+configuration and matches what `k8s/mcp-servers/README.md` documents.
+
+**No other decision in this ADR changes.** The server choice, the
+two-instances-not-one-flag pattern, the OIDC-for-SaaS story, the
+transport choice — all still hold. This amendment only corrects the
+toolset names.
 
 ## References
 

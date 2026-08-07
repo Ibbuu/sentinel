@@ -21,5 +21,7 @@ boto3==1.35.80
 # amendment). mcp is pinned explicitly because langchain-mcp-adapters doesn't
 # bound it, and mcp >= 1.13 renamed streamablehttp_client, breaking 0.2.2's
 # import. Re-run the tool-bridge tests after any bump of either pin.
+# Pinned together; upgrading one requires re-testing the MCP client end to end
+# (Dependabot will otherwise bump one and silently mask the breakage).
 langchain-mcp-adapters==0.2.2
 mcp==1.12.4

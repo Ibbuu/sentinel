@@ -9,6 +9,11 @@ provider-swappable through `langchain-anthropic`) is unchanged; only the
 mechanism for in-node autonomy changed. Amendment made in-place because it
 resolves a contradiction with `CLAUDE.md` before the code that would have
 depended on it exists. See the *Amendment* section below for the reasoning.
+**Amended:** 2026-08 (during chunk 3) — noted the LangGraph V2 migration
+path for `create_react_agent`. Nothing changes today; this is a
+forward-looking note so a future V2 bump doesn't have to rediscover the
+migration by walking a stack trace. See the *Amendment (V2 migration
+path)* section below.
 
 ## Context
 
@@ -92,6 +97,35 @@ The *decision* this ADR records (LangGraph as orchestration, Claude as
 default model, provider-swappable through `langchain-anthropic`) is
 unchanged. Only the leaf-autonomy mechanism changed, so this is an
 in-place amendment rather than a superseding ADR.
+
+## Amendment (V2 migration path) — 2026-08
+
+Discovered during chunk 3 implementation: `create_react_agent` is
+deprecated in LangGraph V1 and moves to `langchain.agents.create_agent`
+in V2. Chunk 3 runs on V1 and suppresses the deprecation warning
+locally, which is the honest short-term fix.
+
+When we bump to LangGraph V2 (not in Phase 1; likely Phase 4 or later),
+the migration is one import change per affected file:
+
+```python
+# V1 (chunk 3)
+from langgraph.prebuilt import create_react_agent
+
+# V2 (when we bump)
+from langchain.agents import create_agent
+```
+
+The function's public interface is stable across the rename; this is a
+package-move, not a redesign. Two things to remember at bump time:
+
+- Grep for `create_react_agent` — those are the sites to update.
+- Remove the deprecation warning suppression at the same time so we
+  don't silently mask the *next* deprecation.
+
+This amendment exists so a future engineer (possibly a future Claude
+Code session) doesn't have to rediscover the migration by walking a
+stack trace. Nothing changes in the code today.
 
 ## References
 
