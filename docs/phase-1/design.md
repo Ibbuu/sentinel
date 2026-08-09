@@ -256,9 +256,9 @@ outside is a design change and belongs in a new ADR.
 
 - **Input:** `IncidentState`.
 - **Output:** unchanged state; routes to next node via return.
-- **Side effects:** none in Phase 1. The Supervisor writes no aggregate row,
-  so — per the rule that the node writing the row emits the event — it emits
-  nothing. Routing only.
+- **Side effects:** emits `PlanGenerated` on first visit if it decided to
+  produce a plan (in Phase 1 this always happens — the planner is
+  always the next node). No DB writes here beyond the event.
 - **MCP tools:** none.
 - **Invariants:**
   - Never calls the LLM in Phase 1 (routing is deterministic).
@@ -269,8 +269,8 @@ outside is a design change and belongs in a new ADR.
 
 - **Input:** `IncidentState` with `trigger`.
 - **Output:** `IncidentState` with `plan` set.
-- **Side effects:** creates a row in `plans`; emits `PlanGenerated` in the
-  same transaction (the Planner is the only node that emits it).
+- **Side effects:** creates a row in `plans`; emits `PlanGenerated` (the
+  supervisor already logged the intent — this is the concrete plan).
 - **MCP tools:** none. Uses the LLM directly for planning.
 - **Invariants:**
   - Plan is always at most 3 steps in Phase 1. LLM prompt enforces this.
@@ -289,32 +289,44 @@ outside is a design change and belongs in a new ADR.
   the write server isn't even in this node's tool set.
 - **Invariants:**
   - Every tool call and its result is persisted before returning.
-  - Uses LangGraph's `create_react_agent` inside this node for the
-    multi-tool autonomous sub-loop (ADR 0001 amendment) — the supervisor
-    only sees one node finish.
-  - Failed MCP calls become error-payload evidence rows, not exceptions,
-    because a partial investigation is more useful than an aborted one
-    (`ToolNode(handle_tool_errors=True)`).
+  - Uses the Claude Agent SDK inside this node for the multi-tool
+    autonomous sub-loop (ADR 0001) — the supervisor only sees one node
+    finish.
 
 ### 4.4 Risk (with human interrupt)
 
 - **Input:** `IncidentState` with `evidence`.
 - **Output:** `IncidentState` with `hypothesis`, `proposed_action`, and
   `approval` set.
-- **Side effects:**
+- **Side effects (before interrupt, one transaction):**
   - Writes one `hypotheses` row.
-  - Emits `HypothesisGenerated`.
-  - Calls `interrupt()` with the structured approval payload.
-  - After resume: writes the decision to the `approvals` row that the API
-    layer created when the interrupt was caught. Emits `ApprovalGranted`
-    or `ApprovalRejected`.
+  - Writes one `approvals` row with `decision = NULL` (pending), full
+    proposed action, reason, expected impact, risk score, rollback
+    plan, and structured verification checks (see ADR 0004 §Amendment
+    (verification as structured checks)).
+  - Emits `HypothesisGenerated` and `ApprovalRequested`.
+  - Calls `interrupt()` with a lightweight reference:
+    `{"approval_id": ..., "summary": ...}`.
+- **Side effects (after resume, one transaction):**
+  - Updates the same `approvals` row with `decision`, `decided_at`,
+    `decided_by`, and `decision_notes` from the `Command(resume=...)`
+    payload.
+  - Emits `ApprovalGranted` or `ApprovalRejected`.
 - **MCP tools:** none. Reasoning-only node.
 - **Invariants:**
-  - The approval payload passed to `interrupt()` must contain every field
-    named in ADR 0004's `approvals` table: proposed_action, reason,
-    expected_impact, risk_score, rollback_plan, verification.
-  - Risk score is in [0.0, 1.0]. Phase 1 rule: score > 0.0 always pauses
-    (every write requires approval). Automatic-approval below a
+  - The `approvals` row must be persisted before `interrupt()` is
+    called — the API layer (chunk 5) that catches the interrupt reads
+    the row by `approval_id`; it doesn't reconstruct it from the
+    interrupt payload. This is the chunk-3 outbox rule applied here:
+    "the node that writes the aggregate row emits the event, in one
+    transaction."
+  - Verification checks are structured JSON per ADR 0004 §Amendment
+    (verification as structured checks), not free text. The LLM
+    produces the structured shape; a validation pass rejects malformed
+    lists and re-prompts once, then errors (same pattern as the
+    planner's ≤3-step rule).
+  - Risk score is in [0.0, 1.0]. Phase 1 rule: score > 0.0 always
+    pauses (every write requires approval). Automatic-approval below a
     threshold is a Phase 8 concern, not Phase 1.
 
 ### 4.5 Automation
@@ -342,10 +354,16 @@ outside is a design change and belongs in a new ADR.
 - **MCP tools:** `k8s-mcp-readonly` (checks the pod is running, no
   restarts, etc.).
 - **Invariants:**
-  - Checks are declared in the approval's `verification` field (from
-    the risk node). The verification node runs those checks and no
-    others. Drift between "what was promised" and "what was checked" is
-    a semantic gap this constraint closes.
+  - Checks are declared as structured JSON in the approval's
+    `verification` field (from the risk node), per ADR 0004 §Amendment
+    (verification as structured checks). The verification node
+    iterates the list, calls each named tool with the given args, and
+    evaluates each assertion. No LLM interpretation between "what was
+    promised" and "what was checked" — that's what makes this invariant
+    actually enforceable.
+  - Failed MCP calls become failed checks (assertion evaluates false),
+    not exceptions — same principle as the Kubernetes node from chunk
+    3: partial verification is more useful than an aborted run.
 
 ### 4.7 RCA sink
 
@@ -375,7 +393,7 @@ in-process subscribers.
 
 ```
 AlertReceived            (alertmanager ingester)
-IncidentCreated          (alertmanager ingester)
+IncidentCreated          (supervisor entry)
 PlanGenerated            (planner)
 EvidenceCollected × N    (kubernetes)
 HypothesisGenerated      (risk)
@@ -591,47 +609,26 @@ Phase 1's problem. Each gets a home:
 
 ## 11. What Claude Code should do first
 
-**The concrete, PR-sized execution plan lives in
-`docs/phase-1/task-breakdown.md`.** That file is the source of truth for
-ordering, chunk boundaries, per-chunk tests, what the operator applies,
-and the decisions to resolve in chat before each chunk starts. This
-section states the ordering *principle* the breakdown follows.
+The order that minimizes rework:
 
-The original ordering here optimized for *shortest path to something
-running*, which assumed same-machine execution. Under the agreed
-**write-here / apply-there** split — Claude Code produces reviewable
-artifacts; the operator runs everything that costs money or touches real
-infrastructure — the right optimization is **shortest path to something
-Claude Code can validate offline.** So:
-
-- **Offline-testable code first** — provable with unit tests +
-  testcontainers Postgres, no cloud, no live cluster.
-- **Cloud artifacts written but not applied** — Terraform (`rds.tf`,
-  `s3.tf`), Helm values (`k8s/mcp-servers/`), and K8s manifests are
-  produced as reviewable files; the operator applies them when a chunk
-  actually needs them live.
-- **MCP + live-cluster work deferred** to the chunk that builds the
-  Kubernetes node, not up front.
-
-The six chunks, in order:
-
-1. **Foundations** — `config.py`, `tenancy.py`, `db/engine.py`,
-   `db/models.py`, `db/repository.py`, migration `0001_phase1_core.sql`.
-   `rds.tf` + `s3.tf` written but not applied.
-2. **Events** — `events/envelope.py` + `catalog.py` + `outbox.py` +
-   `relay.py`, the in-process subscriber registry + `egress/base.py`,
-   `graph/state.py`, and the events retention/cleanup job.
-3. **Investigation nodes + MCP** — `mcp/kubernetes.py`, the supervisor /
-   planner / kubernetes nodes, a partial `graph/builder.py`, and the
-   `k8s/mcp-servers/` Helm artifacts (written, not applied).
-4. **Decision nodes + full graph** — risk (with `interrupt()`),
-   automation, verification, RCA sink, and the completed `graph/builder.py`
-   compiled with the checkpointer.
-5. **API + CLI + integrations** — `api/app.py` + routes + startup routine,
-   the alertmanager + manual ingesters, the Slack egress adapter, the
-   `sentinel` CLI, and the `k8s/observability/` Alertmanager rule.
-6. **E2E + deploy** — the three §9 acceptance scenarios, ExternalSecrets,
-   RDS rotation, and the operator's apply/run of all live infrastructure.
+1. Extend `infra/aws/` with `rds.tf` and apply.
+2. Wire `config.py`, `db/engine.py`, `db/models.py`. Run the migration.
+3. Write `events/envelope.py` + `events/catalog.py` + `events/outbox.py`
+   with unit tests. This is small and clarifies the event vocabulary
+   before the nodes start emitting them.
+4. Write `graph/state.py` — the pydantic models for `IncidentState`
+   fields. Same reason: shared vocabulary first.
+5. Write `mcp/kubernetes.py` — the two clients. Verify by hand against
+   the deployed servers (`k8s-mcp-readonly` and `k8s-mcp-write`).
+6. Write the six nodes, node-by-node, with unit tests each. Order:
+   supervisor, planner, kubernetes, risk (with interrupt), automation,
+   verification, RCA sink.
+7. Write `graph/builder.py` — assemble the StateGraph.
+8. Write `api/app.py` + routes + startup routine. Test with the CLI
+   before writing e2e tests.
+9. Write the CLI (`cli/main.py` + commands).
+10. Write the alertmanager ingester and the Slack egress adapter.
+11. Write the e2e acceptance-criteria tests. Run them.
 
 Bring anything ambiguous back to chat. Don't invent architecture inside
 the implementation.

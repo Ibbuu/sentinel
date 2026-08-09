@@ -14,6 +14,14 @@ Amendment made in-place because chunk 1 shipped without the outbox code,
 so no migration is being retroactively changed — the new table ships as
 `0002_event_deliveries.sql` alongside the chunk-2 outbox implementation.
 See the *Amendment (delivery tracking)* section below.
+**Amended:** 2026-08 (during chunk 4 planning) — `approvals.verification`
+changes from `TEXT` to `JSONB`, holding a structured list of check
+specifications rather than free text. Required by the verification
+node's contract in design.md §4.6, which promises that "checks declared
+in the approval are the checks the verification node runs; no others" —
+an invariant that isn't enforceable if the field is free text. Ships as
+`0003_approvals_verification_jsonb.sql`. See the *Amendment
+(verification as structured checks)* section below.
 
 ## Context
 
@@ -216,7 +224,7 @@ CREATE TABLE approvals (
     expected_impact TEXT NOT NULL,
     risk_score      NUMERIC(3,2) NOT NULL CHECK (risk_score BETWEEN 0 AND 1),
     rollback_plan   TEXT NOT NULL,
-    verification    TEXT NOT NULL,
+    verification    TEXT NOT NULL,  -- SUPERSEDED: see Amendment (verification as structured checks) — JSONB from migration 0003
     requested_at    TIMESTAMPTZ NOT NULL DEFAULT NOW(),
     decided_at      TIMESTAMPTZ,
     decided_by      TEXT,             -- operator identifier
@@ -616,6 +624,92 @@ Consumers still dedupe on `event_id`. At-least-once delivery is still
 the semantic. What changed: the relay no longer has to choose between
 "replay to everyone" and "block forever" — it can now retry precisely
 the pair that failed.
+
+## Amendment (verification as structured checks) — chunk 4
+
+The original `approvals.verification TEXT NOT NULL` column expressed
+intent well enough for humans ("verify by checking the pod is Running")
+but was wrong for machine execution. The verification node's contract
+in `docs/phase-1/design.md §4.6` promises that "checks declared in the
+approval are the checks the verification node runs; no others" — an
+invariant that isn't enforceable when the field is free text, because
+executing free text requires an LLM interpretation pass, which
+reintroduces exactly the drift the invariant is meant to close.
+
+### The new representation
+
+`approvals.verification` becomes `JSONB` holding a structured list. Each
+check names one MCP tool from the read-only Kubernetes client, concrete
+arguments, and a structured assertion:
+
+```json
+{
+  "checks": [
+    {
+      "tool": "pods_get",
+      "args": {"namespace": "online-boutique", "name": "cartservice-xxx"},
+      "assertion": {"path": "status.phase", "equals": "Running"}
+    },
+    {
+      "tool": "pods_log",
+      "args": {"namespace": "online-boutique", "name": "cartservice-xxx", "tail": 20},
+      "assertion": {"path": "logs", "does_not_contain": "OOMKilled"}
+    }
+  ]
+}
+```
+
+The verification node iterates the list, calls each named tool on
+`k8s-mcp-readonly`, evaluates each assertion against the return value,
+and writes one entry to `verifications.checks_run` per check with its
+outcome. If every assertion passes → `VerificationSucceeded`; otherwise
+`VerificationFailed`.
+
+### Assertion vocabulary — Phase 1
+
+Deliberately minimal. Six operators, no more:
+
+| Operator | Semantics |
+|---|---|
+| `equals` | JSONPath-extracted value equals the given value |
+| `not_equals` | JSONPath-extracted value does not equal |
+| `contains` | Substring for strings; membership for arrays |
+| `does_not_contain` | Inverse of `contains` |
+| `greater_than` | Numeric comparison |
+| `less_than` | Numeric comparison |
+| `exists` | Path resolves to non-null |
+
+Extending is adding one entry to the dispatch table. This is
+deliberately not JSONLogic, not a proto-DSL — the boring answer.
+
+### Migration
+
+```sql
+-- 0003_approvals_verification_jsonb.sql
+ALTER TABLE approvals
+    ALTER COLUMN verification TYPE JSONB USING to_jsonb(verification);
+```
+
+The `USING` clause wraps any pre-existing rows' text values as JSONB
+strings so the migration is safe on a live table. Phase 1 has no such
+rows yet (chunk 4 is what introduces the risk node that writes them),
+but the safety belt costs nothing.
+
+### Risk node responsibility
+
+When the risk node produces the approval, it produces the verification
+list in the structured shape above. The LLM is prompted to output the
+structured list; a validation pass rejects malformed lists (missing
+`tool`, missing `assertion`, unknown operator) and re-prompts once, then
+errors — same pattern as the planner's ≤3-step rule from chunk 3.
+
+### What doesn't change
+
+- `approvals.rollback_plan` stays `TEXT`. The rollback plan is
+  human-read in Phase 1 (an operator's fallback if the automatic
+  remediation fails), not machine-executed. When rollback becomes
+  automatic (Phase 3+ Critic agent territory), we'll revisit this.
+- Every other column on `approvals`. Same shape.
 
 ## References
 
