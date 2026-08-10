@@ -1,11 +1,15 @@
 """Convert approvals.verification to JSONB.
 
-Revision ID: 0003_approvals_verification_jsonb
+Revision ID: 0003_verification_jsonb
 Revises: 0002_event_deliveries
 Create Date: 2026-08 (Phase 1, chunk 4)
 
 Per ADR 0004 §Amendment (verification as structured checks). Downgrade
 converts back to TEXT (rendering the JSON as text).
+
+The revision id is kept short on purpose: Alembic's ``alembic_version``
+table is ``VARCHAR(32)``, so an id longer than 32 chars fails at the version
+bump on a real database (the offline ``--sql`` render does not catch it).
 """
 
 from pathlib import Path
@@ -13,7 +17,7 @@ from pathlib import Path
 from alembic import op
 
 # revision identifiers, used by Alembic.
-revision = "0003_approvals_verification_jsonb"
+revision = "0003_verification_jsonb"
 down_revision = "0002_event_deliveries"
 branch_labels = None
 depends_on = None

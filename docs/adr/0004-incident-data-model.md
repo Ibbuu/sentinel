@@ -20,7 +20,7 @@ specifications rather than free text. Required by the verification
 node's contract in design.md §4.6, which promises that "checks declared
 in the approval are the checks the verification node runs; no others" —
 an invariant that isn't enforceable if the field is free text. Ships as
-`0003_approvals_verification_jsonb.sql`. See the *Amendment
+`0003_verification_jsonb.sql`. See the *Amendment
 (verification as structured checks)* section below.
 
 ## Context
@@ -685,7 +685,7 @@ deliberately not JSONLogic, not a proto-DSL — the boring answer.
 ### Migration
 
 ```sql
--- 0003_approvals_verification_jsonb.sql
+-- 0003_verification_jsonb.sql
 ALTER TABLE approvals
     ALTER COLUMN verification TYPE JSONB USING to_jsonb(verification);
 ```
