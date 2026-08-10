@@ -2,6 +2,11 @@
 
 **Status:** Accepted (Phase 1)
 **Date:** 2026-08
+**Amended:** 2026-08 (during chunk 4) — the approval row is created by the
+risk node (not the API), and `interrupt()` carries a lightweight reference
+(not the full payload). The pause/resume mechanism, the API-as-graph-host
+decision, and the CLI contract are all unchanged. See *Amendment (approval
+row ownership + lightweight interrupt payload)* below.
 
 ## Context
 
@@ -32,9 +37,10 @@ Use `interrupt()` inside the Risk & Approval agent. Reasons:
 - Whether an approval is needed is a decision the Risk agent makes based
   on the risk score of the proposed action — not every remediation should
   pause. `interrupt_before` can't express that.
-- `interrupt()` can pass structured data to the caller (the full approval
-  request payload: proposed action, reason, impact, risk score, rollback
-  plan, verification). `interrupt_before` just pauses and requires the
+- `interrupt()` can pass structured data to the caller. (**Superseded — see
+  Amendment:** Phase 1 passes a *lightweight* reference `{approval_id,
+  summary}`, not the full payload; the approvals row is the single source of
+  truth, read back by id.) `interrupt_before` just pauses and requires the
   caller to inspect state.
 - Resume takes a `Command(resume=<value>)`, so the human's decision flows
   back into the graph as a first-class input — the Automation agent
@@ -149,10 +155,13 @@ An Alertmanager webhook fires. The API server receives it, writes an
 `thread_id="{tenant_id}:{incident_id}"`. The Supervisor → Planner →
 Kubernetes agent chain investigates. Correlation & RCA agents produce a
 hypothesis. Risk agent proposes a remediation (say, restart the
-`cartservice` pod) and calls `interrupt()` with the full approval
-payload. The API server catches the `GraphInterrupt`, writes an
-`approvals` row, emits `ApprovalRequested`, and (via the Slack adapter)
-posts a notification to `#sentinel-approvals`.
+`cartservice` pod). **(Superseded — see Amendment:** the risk node writes
+the `approvals` row and emits `ApprovalRequested` in the same transaction as
+the hypothesis, *then* calls `interrupt()` with a lightweight reference. The
+Slack notification is driven by the `ApprovalRequested` event through the
+outbox relay, not by the API. The API server catches the `GraphInterrupt`
+and — since the row already exists — simply has the pending approval to
+serve.)
 
 The operator runs `sentinel approvals pending`, sees one row. Runs
 `sentinel approvals show <id>` to see the full context. Runs `sentinel
@@ -206,6 +215,64 @@ status `failed_awaiting_human`.
   where all agent nodes are replaced with the FakeMessagesListChatModel
   pattern from the Phase 0 tests. Otherwise API integration tests are
   flaky and expensive.
+
+## Amendment (approval row ownership + lightweight interrupt payload) — 2026-08
+
+Chunk 4 implemented the risk node and surfaced two things the original ADR
+got backwards. Both are consequences of LangGraph's actual `interrupt()`
+semantics, which the ADR was written before we'd verified.
+
+### 1. The risk node creates the `approvals` row, not the API
+
+The original flow had the API server create the `approvals` row and emit
+`ApprovalRequested` when it caught the `GraphInterrupt`. That splits one
+logical write across two components and contradicts the rule the rest of the
+system follows (chunk 3 onward): **the node that writes the aggregate row
+emits the event, in the same transaction.** So the risk node now, before it
+pauses:
+
+1. writes the `hypotheses` row and emits `HypothesisGenerated`;
+2. writes the pending `approvals` row (`decision = NULL`) and emits
+   `ApprovalRequested` — same transaction;
+3. calls `interrupt()`.
+
+The Slack notification then rides the `ApprovalRequested` event through the
+outbox relay (ADR 0004 + ADR 0005), so the API doesn't post to Slack at all —
+one less bespoke code path. The API's role shrinks to: catch the interrupt,
+serve the already-persisted pending approval to the operator, and — on
+`POST /approvals/{id}/decide` — call `graph.invoke(Command(resume=…))`. The
+**decision** is written by the risk node on the resume pass, not by the API
+directly; the API triggers the resume, the node records it and emits
+`ApprovalGranted` / `ApprovalRejected`.
+
+### 2. `interrupt()` carries a lightweight reference, not the full payload
+
+The original ADR had `interrupt()` carry the full approval payload so the
+operator "sees the same data structure the LLM produced." But since the
+`approvals` row now exists before the pause, duplicating its contents in the
+interrupt payload creates two sources of truth. Phase 1 passes only
+`{approval_id, summary}`; the API reads the full row by `approval_id`. The
+operator still sees the full structured approval — it just comes from the
+row, not the interrupt value.
+
+### 3. Why (the LangGraph semantics that forced this)
+
+LangGraph **re-executes the interrupting node from the top on resume** —
+every statement before `interrupt()` runs twice. Creating the approval row in
+the node therefore requires idempotency: the risk node queries for an
+existing pending approval at the top and skips creation (and the LLM call) on
+the resume pass. This is simpler and safer than the original split, and it's
+the reason the row must be created *before* the interrupt, not reconstructed
+from the interrupt payload afterward.
+
+### What doesn't change
+
+The `interrupt()`-not-`interrupt_before` choice, FastAPI-as-graph-host, the
+CLI-as-HTTP-client contract, the API endpoint list, the resume mechanism
+(`Command(resume=…)`), and the startup routine for interrupted threads all
+stand exactly as written. This amendment only moves *where* the row is
+created and *what* the interrupt value carries. `docs/phase-1/design.md §4.4`
+already reflects this model; this amendment brings the ADR in line with it.
 
 ## References
 

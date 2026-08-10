@@ -64,6 +64,16 @@ class FakeK8sClient:
         return self._tools
 
 
+class FakeArchiver:
+    """Records archive calls instead of writing to S3."""
+
+    def __init__(self) -> None:
+        self.writes: list[tuple[str, bytes]] = []
+
+    async def archive(self, *, key: str, body: bytes) -> None:
+        self.writes.append((key, body))
+
+
 def alembic_config(url: str) -> Config:
     cfg = Config()
     cfg.set_main_option("script_location", str(MIGRATIONS_DIR))
@@ -165,3 +175,8 @@ def make_k8s_client() -> Callable[[Sequence[BaseTool]], FakeK8sClient]:
         return FakeK8sClient(tools)
 
     return _make
+
+
+@pytest.fixture
+def fake_archiver() -> FakeArchiver:
+    return FakeArchiver()

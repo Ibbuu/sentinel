@@ -12,12 +12,23 @@ aggregates get their repository methods in the chunks that first need them.
 """
 
 from collections.abc import Sequence
+from datetime import UTC, datetime
+from decimal import Decimal
+from typing import Any
 from uuid import UUID
 
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from sentinel.db.models import Evidence, Incident, Plan
+from sentinel.db.models import (
+    Approval,
+    Evidence,
+    Hypothesis,
+    Incident,
+    Plan,
+    Remediation,
+    Verification,
+)
 
 
 class TenantScopedRepository:
@@ -128,3 +139,148 @@ class TenantScopedRepository:
             .order_by(Evidence.collected_at.asc())
         )
         return (await self._session.execute(stmt)).scalars().all()
+
+    # --- hypotheses --------------------------------------------------------
+
+    async def add_hypothesis(
+        self,
+        *,
+        incident_id: UUID,
+        description: str,
+        confidence: float,
+        supporting_evidence: Sequence[UUID],
+    ) -> Hypothesis:
+        hypothesis = Hypothesis(
+            tenant_id=self._tenant_id,
+            incident_id=incident_id,
+            description=description,
+            confidence=Decimal(str(confidence)),
+            supporting_evidence=list(supporting_evidence),
+        )
+        self._session.add(hypothesis)
+        await self._session.flush()
+        return hypothesis
+
+    async def latest_hypothesis(self, incident_id: UUID) -> Hypothesis | None:
+        stmt = (
+            select(Hypothesis)
+            .where(Hypothesis.tenant_id == self._tenant_id, Hypothesis.incident_id == incident_id)
+            .order_by(Hypothesis.created_at.desc())
+            .limit(1)
+        )
+        return (await self._session.execute(stmt)).scalar_one_or_none()
+
+    # --- approvals ---------------------------------------------------------
+
+    async def add_approval(
+        self,
+        *,
+        incident_id: UUID,
+        proposed_action: dict[str, Any],
+        reason: str,
+        expected_impact: str,
+        risk_score: float,
+        rollback_plan: str,
+        verification: dict[str, Any],
+    ) -> Approval:
+        approval = Approval(
+            tenant_id=self._tenant_id,
+            incident_id=incident_id,
+            proposed_action=dict(proposed_action),
+            reason=reason,
+            expected_impact=expected_impact,
+            risk_score=Decimal(str(risk_score)),
+            rollback_plan=rollback_plan,
+            verification=dict(verification),
+        )
+        self._session.add(approval)
+        await self._session.flush()
+        return approval
+
+    async def pending_approval(self, incident_id: UUID) -> Approval | None:
+        """The undecided approval for an incident, if any. In Phase 1 there is
+        at most one; the risk node uses this to stay idempotent across the
+        interrupt re-execution."""
+        stmt = select(Approval).where(
+            Approval.tenant_id == self._tenant_id,
+            Approval.incident_id == incident_id,
+            Approval.decision.is_(None),
+        )
+        return (await self._session.execute(stmt)).scalar_one_or_none()
+
+    async def get_approval(self, approval_id: UUID) -> Approval | None:
+        stmt = select(Approval).where(
+            Approval.tenant_id == self._tenant_id, Approval.id == approval_id
+        )
+        return (await self._session.execute(stmt)).scalar_one_or_none()
+
+    async def decide_approval(
+        self, *, approval_id: UUID, decision: str, decided_by: str, notes: str | None
+    ) -> None:
+        approval = await self.get_approval(approval_id)
+        if approval is None:
+            raise ValueError(f"approval {approval_id} not found for this tenant")
+        approval.decision = decision
+        approval.decided_by = decided_by
+        approval.decision_notes = notes
+        approval.decided_at = datetime.now(UTC)
+        await self._session.flush()
+
+    # --- remediations ------------------------------------------------------
+
+    async def add_remediation(
+        self,
+        *,
+        incident_id: UUID,
+        approval_id: UUID,
+        action_type: str,
+        action_input: dict[str, Any],
+        action_output: dict[str, Any] | None,
+        status: str,
+    ) -> Remediation:
+        now = datetime.now(UTC)
+        remediation = Remediation(
+            tenant_id=self._tenant_id,
+            incident_id=incident_id,
+            approval_id=approval_id,
+            action_type=action_type,
+            action_input=dict(action_input),
+            action_output=action_output,
+            status=status,
+            started_at=now,
+            completed_at=now,
+        )
+        self._session.add(remediation)
+        await self._session.flush()
+        return remediation
+
+    # --- verifications -----------------------------------------------------
+
+    async def add_verification(
+        self,
+        *,
+        incident_id: UUID,
+        remediation_id: UUID,
+        outcome: str,
+        checks_run: dict[str, Any],
+    ) -> Verification:
+        verification = Verification(
+            tenant_id=self._tenant_id,
+            incident_id=incident_id,
+            remediation_id=remediation_id,
+            outcome=outcome,
+            checks_run=dict(checks_run),
+        )
+        self._session.add(verification)
+        await self._session.flush()
+        return verification
+
+    # --- incident lifecycle ------------------------------------------------
+
+    async def close_incident(self, incident_id: UUID, *, status: str) -> None:
+        incident = await self.get_incident(incident_id)
+        if incident is None:
+            raise ValueError(f"incident {incident_id} not found for this tenant")
+        incident.status = status
+        incident.closed_at = datetime.now(UTC)
+        await self._session.flush()

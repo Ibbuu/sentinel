@@ -7,8 +7,6 @@ evidence, it proceeds toward remediation. The "gather more evidence" loop is
 a Phase 2 concern — here the second visit always moves on.
 """
 
-from langgraph.graph import END
-
 from sentinel.graph.state import IncidentState
 
 
@@ -19,7 +17,9 @@ async def supervisor(state: IncidentState) -> dict[str, object]:
 
 def route_after_supervisor(state: IncidentState) -> str:
     """First visit (no evidence yet) → the planner. Second visit (evidence
-    collected) → END in the chunk-3 subgraph; the risk node in chunk 4."""
+    collected) → ``"proceed"``, which each builder maps to its own next hop:
+    END in the chunk-3 investigation subgraph, the risk node in the full
+    graph."""
     if not state.get("evidence"):
         return "planner"
-    return END
+    return "proceed"

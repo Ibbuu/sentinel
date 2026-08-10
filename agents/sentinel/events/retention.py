@@ -6,6 +6,11 @@ Runs as an in-process daily task. Events older than 90 days are written to
 then deleted; the FK cascade drops their delivery rows. Idempotent on
 restart: the S3 write uses a deterministic key (overwrite-safe), and a crash
 before the DELETE commits just means the next run re-archives and deletes.
+
+Like the relay, this is a **system worker** that spans all tenants, so it
+queries the ``events`` table directly rather than through the tenant-scoped
+repository — the same deliberate, documented exception to the repository rule
+(design §2, ADR 0004 §1).
 """
 
 import asyncio

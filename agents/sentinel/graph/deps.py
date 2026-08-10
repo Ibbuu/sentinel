@@ -23,22 +23,30 @@ from sentinel.events.registry import SubscriberRegistry
 if TYPE_CHECKING:
     from langchain_core.language_models import BaseChatModel
 
+    from sentinel.events.retention import Archiver
     from sentinel.mcp.kubernetes import KubernetesMCPClient
 
 
-@dataclass
+# kw_only so the optional ``archiver`` on the base doesn't force ordering
+# constraints on WriteNodeDeps' required ``k8s_write`` — and all call sites
+# construct these with keyword arguments anyway.
+@dataclass(kw_only=True)
 class ReadOnlyNodeDeps:
     """Dependencies for read-only nodes (supervisor, planner, kubernetes,
-    verification). No write client — that absence is the point."""
+    verification, RCA sink). No write client — that absence is the point.
+
+    ``archiver`` is optional so chunk-3 nodes construct deps without it; the
+    RCA sink (chunk 4) requires it to write the report to S3."""
 
     session_factory: async_sessionmaker[AsyncSession]
     registry: SubscriberRegistry
     tenant_id: UUID
     chat_model: BaseChatModel
     k8s_readonly: KubernetesMCPClient
+    archiver: Archiver | None = None
 
 
-@dataclass
+@dataclass(kw_only=True)
 class WriteNodeDeps(ReadOnlyNodeDeps):
     """Dependencies for the Automation node — adds the write-scoped client."""
 

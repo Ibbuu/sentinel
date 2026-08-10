@@ -27,7 +27,7 @@ Related reading before starting:
 ### What Phase 1 ships
 
 - A real, running FastAPI server that hosts the LangGraph runtime.
-- A six-node LangGraph state graph: Supervisor → Planner → Kubernetes →
+- A seven-node LangGraph state graph: Supervisor → Planner → Kubernetes →
   Risk & Approval (with human interrupt) → Automation → Verification →
   RCA & Memory sink.
 - Two Postgres-backed things: the operational state schema from ADR 0004
@@ -45,7 +45,7 @@ Related reading before starting:
 These are named so nobody re-invents them mid-phase:
 
 - No Correlation, RCA-ranking, Memory, Documentation, Critic, Evaluation,
-  GitHub, Database, or Monitoring/Logging agents. Just the six from the
+  GitHub, Database, or Monitoring/Logging agents. Just the seven from the
   chain above.
 - No `pgvector`, no RAG, no semantic memory. RCA text is written to the
   events log and to S3; that's it.
@@ -620,7 +620,7 @@ The order that minimizes rework:
    fields. Same reason: shared vocabulary first.
 5. Write `mcp/kubernetes.py` — the two clients. Verify by hand against
    the deployed servers (`k8s-mcp-readonly` and `k8s-mcp-write`).
-6. Write the six nodes, node-by-node, with unit tests each. Order:
+6. Write the seven nodes, node-by-node, with unit tests each. Order:
    supervisor, planner, kubernetes, risk (with interrupt), automation,
    verification, RCA sink.
 7. Write `graph/builder.py` — assemble the StateGraph.

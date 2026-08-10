@@ -121,6 +121,9 @@ class VerificationFailedPayload(BaseModel):
 class RCAGeneratedPayload(BaseModel):
     incident_id: UUID
     s3_key: str
+    # The plain-text RCA is written to the events log as well as S3 (design
+    # §4.7) — the event log is the audit trail, so the report lives there too.
+    rca: str
 
 
 class IncidentClosedPayload(BaseModel):

@@ -156,7 +156,9 @@ class Approval(TenantScoped, Base):
     expected_impact: Mapped[str] = mapped_column(Text, nullable=False)
     risk_score: Mapped[Decimal] = mapped_column(Numeric(3, 2), nullable=False)
     rollback_plan: Mapped[str] = mapped_column(Text, nullable=False)
-    verification: Mapped[str] = mapped_column(Text, nullable=False)
+    # Structured verification checks (ADR 0004 §Amendment). TEXT in 0001,
+    # migrated to JSONB in 0003.
+    verification: Mapped[dict[str, Any]] = mapped_column(JSONB, nullable=False)
     requested_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, server_default=func.now()
     )
