@@ -26,6 +26,10 @@ _SQL_FILE = Path(__file__).with_suffix(".sql")
 
 
 def _statements(sql: str) -> list[str]:
+    # Strips ``--`` line comments and splits on ``;`` — sufficient for plain
+    # DDL. Would misbreak on ``--`` inside a string literal, ``$$ ... $$``
+    # bodies, or semicolons inside a function body; inline such SQL in the .py
+    # (skip this helper) or move to sqlparse if a migration ever needs it.
     stripped_lines = []
     for line in sql.splitlines():
         comment_at = line.find("--")

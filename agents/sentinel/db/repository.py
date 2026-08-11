@@ -12,12 +12,12 @@ aggregates get their repository methods in the chunks that first need them.
 """
 
 from collections.abc import Sequence
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from typing import Any
 from uuid import UUID
 
-from sqlalchemy import select
+from sqlalchemy import func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from sentinel.db.models import (
@@ -57,6 +57,7 @@ class TenantScopedRepository:
         alert_source: str,
         alert_payload: dict[str, object],
         reported_by: str | None = None,
+        fingerprint: str | None = None,
     ) -> Incident:
         """Insert an incident for this tenant and return the persisted row."""
 
@@ -67,10 +68,39 @@ class TenantScopedRepository:
             alert_source=alert_source,
             alert_payload=dict(alert_payload),
             reported_by=reported_by,
+            fingerprint=fingerprint,
         )
         self._session.add(incident)
         await self._session.flush()
         return incident
+
+    #: Rolling dedup window (ADR 0007 §Decision 2). A re-fire within this
+    #: window of an incident being opened is treated as the same incident.
+    DEDUP_WINDOW = timedelta(hours=1)
+
+    async def find_active_incident_by_fingerprint(self, fingerprint: str) -> Incident | None:
+        """The rolling-window dedup lookup (ADR 0007): the most recent incident
+        for this ``(tenant, fingerprint)`` that is still open **or** was opened
+        within :attr:`DEDUP_WINDOW`. ``None`` means "safe to open a new one".
+
+        The time comparison uses the database clock (``now()``) — it lives here
+        in the query, not in the partial unique index, because an index
+        predicate must be IMMUTABLE and ``now()`` is not."""
+
+        stmt = (
+            select(Incident)
+            .where(
+                Incident.tenant_id == self._tenant_id,
+                Incident.fingerprint == fingerprint,
+                or_(
+                    Incident.closed_at.is_(None),
+                    Incident.opened_at > func.now() - self.DEDUP_WINDOW,
+                ),
+            )
+            .order_by(Incident.opened_at.desc())
+            .limit(1)
+        )
+        return (await self._session.execute(stmt)).scalars().first()
 
     async def get_incident(self, incident_id: UUID) -> Incident | None:
         """Fetch one incident by id, scoped to this tenant. Returns ``None``

@@ -50,7 +50,20 @@ class Settings(BaseSettings):
     s3_bucket: str
     aws_region: str = "us-east-1"
 
+    # --- Ingestion (ADR 0007) ----------------------------------------------
+    # Labels whose values form the Alertmanager dedup fingerprint, alongside
+    # the always-included alertname + namespace. Set via
+    # SENTINEL_ALERT_IDENTITY_LABELS as a JSON array, e.g.
+    #   '["alertname", "namespace", "pod"]'
+    alert_identity_labels: list[str] = Field(
+        default_factory=lambda: ["alertname", "namespace", "pod"]
+    )
+
     # --- Egress -------------------------------------------------------------
+    # Notification-only Slack incoming webhook (ADR 0005 / 0007). In a real
+    # deployment this is sourced from AWS Secrets Manager into the process
+    # environment, never committed to .env. None disables Slack (tests + local
+    # runs without a webhook).
     slack_webhook_url: str | None = None
 
     # --- Kubernetes MCP servers (ADR 0003) ----------------------------------

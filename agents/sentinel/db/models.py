@@ -19,6 +19,7 @@ from uuid import UUID, uuid4
 
 from sqlalchemy import (
     BigInteger,
+    Boolean,
     DateTime,
     ForeignKey,
     Integer,
@@ -26,6 +27,7 @@ from sqlalchemy import (
     Text,
     Uuid,
     func,
+    text,
 )
 from sqlalchemy.dialects.postgresql import ARRAY, ENUM, JSONB
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
@@ -73,6 +75,11 @@ class Incident(TenantScoped, Base):
     )
     closed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     version: Mapped[int] = mapped_column(Integer, nullable=False, default=1)
+    # Ingestion dedup identity (ADR 0007). Nullable: added to a live table in
+    # 0004; the ingesters always populate it going forward. The partial unique
+    # index ix_incidents_dedup_active enforces one OPEN incident per
+    # (tenant_id, fingerprint).
+    fingerprint: Mapped[str | None] = mapped_column(Text, nullable=True)
 
 
 class ManualReport(TenantScoped, Base):
@@ -166,6 +173,9 @@ class Approval(TenantScoped, Base):
     decided_by: Mapped[str | None] = mapped_column(Text, nullable=True)
     decision: Mapped[str | None] = mapped_column(Text, nullable=True)
     decision_notes: Mapped[str | None] = mapped_column(Text, nullable=True)
+    # Set TRUE by the startup interrupted-thread scan (design §8, ADR 0007);
+    # never auto-resumed. 0004 adds it NOT NULL DEFAULT FALSE.
+    resumeable: Mapped[bool] = mapped_column(Boolean, nullable=False, server_default=text("false"))
 
 
 class Remediation(TenantScoped, Base):

@@ -30,3 +30,4 @@ mcp==1.12.4
 # interrupt/resume state across process restarts (design §3.3). It talks
 # psycopg v3 directly, on a raw postgresql:// conn string (no +psycopg).
 langgraph-checkpoint-postgres==3.1.1
+httpx==0.28.1

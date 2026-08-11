@@ -45,6 +45,30 @@ def test_upgrade_creates_tables_indexes_and_seed(
                 .all()
             )
             assert "valid_severity" in checks
+
+            # ADR 0007 (migration 0004): the partial dedup index + new columns.
+            incident_indexes = (
+                conn.execute(
+                    sa.text("SELECT indexname FROM pg_indexes WHERE tablename = 'incidents'")
+                )
+                .scalars()
+                .all()
+            )
+            assert "ix_incidents_dedup_active" in incident_indexes
+
+            def _columns(table: str) -> set[str]:
+                return set(
+                    conn.execute(
+                        sa.text(
+                            "SELECT column_name FROM information_schema.columns "
+                            "WHERE table_name = :t"
+                        ),
+                        {"t": table},
+                    ).scalars()
+                )
+
+            assert "fingerprint" in _columns("incidents")
+            assert "resumeable" in _columns("approvals")
     finally:
         engine.dispose()
 

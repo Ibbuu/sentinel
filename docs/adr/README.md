@@ -13,3 +13,4 @@ new one instead.
 | [0004](0004-incident-data-model.md) | Incident data model in Postgres | Accepted |
 | [0005](0005-incident-tooling-integration-strategy.md) | Incident tooling integration strategy | Accepted |
 | [0006](0006-approval-interrupt-mechanics.md) | Human-approval interrupt mechanics (Phase 1 CLI, dashboard in Phase 7) | Accepted |
+| [0007](0007-ingestion-idempotency-and-resume-flag.md) | Ingestion idempotency (fingerprint dedup) and the resume-scan flag | Accepted |
