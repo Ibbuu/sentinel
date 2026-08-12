@@ -1,0 +1,65 @@
+# ---------------------------------------------------------------------------
+# The Phase 1 acceptance alert (design §9 step 3): fire when cartservice is
+# down, and post the alert to Sentinel's Alertmanager webhook.
+#
+# WRITTEN, NOT APPLIED. Two prerequisites the cluster does not have yet — see
+# k8s/observability/README.md before applying:
+#   1. A Prometheus + Alertmanager stack (kube-prometheus-stack) providing
+#      these CRDs, kube-state-metrics, and the operator that picks up the
+#      `release:` label below.
+#   2. A reachable URL for the API. With the local-API demo (ADR 0006
+#      decision 1) the in-cluster Alertmanager cannot reach a laptop-local
+#      API — resolve per the README before this actually delivers.
+# ---------------------------------------------------------------------------
+apiVersion: monitoring.coreos.com/v1
+kind: PrometheusRule
+metadata:
+  name: sentinel-cartservice
+  namespace: online-boutique
+  labels:
+    # Match the kube-prometheus-stack Helm release name so its Prometheus
+    # selects this rule. Override if you install under a different release.
+    release: kube-prometheus-stack
+spec:
+  groups:
+    - name: sentinel.cartservice
+      rules:
+        - alert: CartservicePodDown
+          # Deployment availability is a stable signal (survives pod-name churn
+          # across restarts), so the ADR 0007 fingerprint stays constant for
+          # the same logical outage. Needs kube-state-metrics.
+          expr: |
+            kube_deployment_status_replicas_available{namespace="online-boutique", deployment="cartservice"} == 0
+          for: 2m
+          labels:
+            severity: sev2
+            # These become the alert's identity labels. Align
+            # SENTINEL_ALERT_IDENTITY_LABELS with what's emitted here — e.g.
+            # ["alertname", "namespace", "service"] (there is no per-pod label).
+            namespace: online-boutique
+            service: cartservice
+          annotations:
+            summary: "cartservice has 0 available replicas for 2m (Chaos Mesh fault or real failure)"
+---
+apiVersion: monitoring.coreos.com/v1alpha1
+kind: AlertmanagerConfig
+metadata:
+  name: sentinel-webhook
+  namespace: online-boutique
+  labels:
+    release: kube-prometheus-stack
+spec:
+  route:
+    receiver: sentinel-api
+    groupBy: ["alertname", "namespace"]
+    matchers:
+      - name: alertname
+        value: CartservicePodDown
+  receivers:
+    - name: sentinel-api
+      webhookConfigs:
+        # Replace with a URL the cluster can actually reach (see README).
+        # NOT localhost — that resolves inside the Alertmanager pod, not on
+        # the operator's machine.
+        - url: http://REPLACE-WITH-REACHABLE-SENTINEL-API/v1/alerts/alertmanager
+          sendResolved: false
