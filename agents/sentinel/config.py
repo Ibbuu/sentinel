@@ -77,6 +77,7 @@ class Settings(BaseSettings):
     anthropic_api_key: str = Field(
         validation_alias=AliasChoices("ANTHROPIC_API_KEY", "SENTINEL_ANTHROPIC_API_KEY"),
     )
+    anthropic_model: str = "claude-sonnet-4-5"
 
     # --- Logging ------------------------------------------------------------
     log_level: str = "INFO"

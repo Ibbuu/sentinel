@@ -1,0 +1,21 @@
+"""``sentinel`` CLI entrypoint (ADR 0006 §3).
+
+A pure HTTP client for the API. Configure it with ``SENTINEL_API_URL``
+(default ``http://localhost:8000``) and ``SENTINEL_OPERATOR`` (who you are).
+"""
+
+import typer
+
+from sentinel.cli.commands import approvals, incidents
+
+app = typer.Typer(help="Project Sentinel operator CLI.", no_args_is_help=True)
+app.add_typer(approvals.app, name="approvals")
+app.add_typer(incidents.app, name="incidents")
+
+
+def main() -> None:
+    app()
+
+
+if __name__ == "__main__":
+    main()

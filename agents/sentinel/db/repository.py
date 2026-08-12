@@ -25,6 +25,8 @@ from sentinel.db.models import (
     Evidence,
     Hypothesis,
     Incident,
+    ManualReport,
+    ManualReportAttachment,
     Plan,
     Remediation,
     Verification,
@@ -112,14 +114,72 @@ class TenantScopedRepository:
         )
         return (await self._session.execute(stmt)).scalar_one_or_none()
 
-    async def list_incidents(self, *, status: str | None = None) -> Sequence[Incident]:
-        """List this tenant's incidents, newest first, optionally by status."""
+    async def list_incidents(
+        self, *, status: str | None = None, reporter: str | None = None
+    ) -> Sequence[Incident]:
+        """List this tenant's incidents, newest first, optionally filtered by
+        status and/or reporter (design §7 ``GET /incidents``)."""
 
         stmt = select(Incident).where(Incident.tenant_id == self._tenant_id)
         if status is not None:
             stmt = stmt.where(Incident.status == status)
+        if reporter is not None:
+            stmt = stmt.where(Incident.reported_by == reporter)
         stmt = stmt.order_by(Incident.opened_at.desc())
         return (await self._session.execute(stmt)).scalars().all()
+
+    # --- manual reports ----------------------------------------------------
+
+    async def add_manual_report(
+        self,
+        *,
+        incident_id: UUID,
+        description: str,
+        severity: str,
+        suspected_service: str | None,
+        suspected_namespace: str | None,
+        tags: list[str],
+    ) -> ManualReport:
+        report = ManualReport(
+            tenant_id=self._tenant_id,
+            incident_id=incident_id,
+            description=description,
+            severity=severity,
+            suspected_service=suspected_service,
+            suspected_namespace=suspected_namespace,
+            tags=list(tags),
+        )
+        self._session.add(report)
+        await self._session.flush()
+        return report
+
+    async def get_manual_report(self, incident_id: UUID) -> ManualReport | None:
+        stmt = select(ManualReport).where(
+            ManualReport.tenant_id == self._tenant_id,
+            ManualReport.incident_id == incident_id,
+        )
+        return (await self._session.execute(stmt)).scalar_one_or_none()
+
+    async def add_attachment(
+        self,
+        *,
+        manual_report_id: UUID,
+        filename: str,
+        content_type: str,
+        size_bytes: int,
+        s3_key: str,
+    ) -> ManualReportAttachment:
+        attachment = ManualReportAttachment(
+            tenant_id=self._tenant_id,
+            manual_report_id=manual_report_id,
+            filename=filename,
+            content_type=content_type,
+            size_bytes=size_bytes,
+            s3_key=s3_key,
+        )
+        self._session.add(attachment)
+        await self._session.flush()
+        return attachment
 
     # --- plans -------------------------------------------------------------
 
@@ -191,6 +251,17 @@ class TenantScopedRepository:
         await self._session.flush()
         return hypothesis
 
+    async def list_hypotheses(self, incident_id: UUID) -> Sequence[Hypothesis]:
+        stmt = (
+            select(Hypothesis)
+            .where(
+                Hypothesis.tenant_id == self._tenant_id,
+                Hypothesis.incident_id == incident_id,
+            )
+            .order_by(Hypothesis.confidence.desc())
+        )
+        return (await self._session.execute(stmt)).scalars().all()
+
     async def latest_hypothesis(self, incident_id: UUID) -> Hypothesis | None:
         stmt = (
             select(Hypothesis)
@@ -244,6 +315,48 @@ class TenantScopedRepository:
         )
         return (await self._session.execute(stmt)).scalar_one_or_none()
 
+    async def list_pending_approvals(
+        self, *, incident_id: UUID | None = None
+    ) -> Sequence[Approval]:
+        """Undecided approvals for this tenant, newest first (design §7
+        ``GET /approvals?status=pending``), optionally scoped to one incident."""
+        stmt = select(Approval).where(
+            Approval.tenant_id == self._tenant_id, Approval.decision.is_(None)
+        )
+        if incident_id is not None:
+            stmt = stmt.where(Approval.incident_id == incident_id)
+        stmt = stmt.order_by(Approval.requested_at.desc())
+        return (await self._session.execute(stmt)).scalars().all()
+
+    async def list_approvals(self, incident_id: UUID) -> Sequence[Approval]:
+        stmt = (
+            select(Approval)
+            .where(Approval.tenant_id == self._tenant_id, Approval.incident_id == incident_id)
+            .order_by(Approval.requested_at.desc())
+        )
+        return (await self._session.execute(stmt)).scalars().all()
+
+    async def mark_pending_approvals_resumeable(self) -> Sequence[Approval]:
+        """The startup resume-scan (design §8, ADR 0007): flag every undecided
+        approval ``resumeable`` and return them for logging. A pending approval
+        is exactly a thread paused at the risk-node interrupt. We never
+        auto-resume — the operator decides."""
+        pending = (
+            (
+                await self._session.execute(
+                    select(Approval).where(
+                        Approval.tenant_id == self._tenant_id, Approval.decision.is_(None)
+                    )
+                )
+            )
+            .scalars()
+            .all()
+        )
+        for approval in pending:
+            approval.resumeable = True
+        await self._session.flush()
+        return pending
+
     async def decide_approval(
         self, *, approval_id: UUID, decision: str, decided_by: str, notes: str | None
     ) -> None:
@@ -284,6 +397,17 @@ class TenantScopedRepository:
         await self._session.flush()
         return remediation
 
+    async def list_remediations(self, incident_id: UUID) -> Sequence[Remediation]:
+        stmt = (
+            select(Remediation)
+            .where(
+                Remediation.tenant_id == self._tenant_id,
+                Remediation.incident_id == incident_id,
+            )
+            .order_by(Remediation.started_at.desc())
+        )
+        return (await self._session.execute(stmt)).scalars().all()
+
     # --- verifications -----------------------------------------------------
 
     async def add_verification(
@@ -304,6 +428,17 @@ class TenantScopedRepository:
         self._session.add(verification)
         await self._session.flush()
         return verification
+
+    async def list_verifications(self, incident_id: UUID) -> Sequence[Verification]:
+        stmt = (
+            select(Verification)
+            .where(
+                Verification.tenant_id == self._tenant_id,
+                Verification.incident_id == incident_id,
+            )
+            .order_by(Verification.verified_at.desc())
+        )
+        return (await self._session.execute(stmt)).scalars().all()
 
     # --- incident lifecycle ------------------------------------------------
 

@@ -301,9 +301,10 @@ offline with testcontainers + fake LLM + mocked MCP — this is exactly the
 - `api/app.py` — FastAPI factory hosting the graph runtime in-process
   (ADR 0006 §2); routers mounted under `/v1` (design §10).
 - `api/routes/alerts.py`, `incidents.py`, `approvals.py` — the full route
-  table (design §7 / ADR 0006 §API contract), including the interrupt-catch
-  that writes the `approvals` row and the `/approvals/{id}/decide` resume
-  point returning 202.
+  table (design §7 / ADR 0006 §API contract). The risk node (not the API)
+  writes the `approvals` row before it interrupts (ADR 0006 amendment); the
+  API catches the interrupt and serves the already-persisted row, and
+  `/approvals/{id}/decide` resumes the graph, returning 202.
 - `api/startup.py` — the resume-interrupted-threads scan: marks stale
   threads `resumeable=True`, does *not* auto-resume (design §8).
 - `ingesters/alertmanager.py` + `ingesters/manual.py` (`Ingester`

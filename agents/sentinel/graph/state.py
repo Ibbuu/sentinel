@@ -85,3 +85,29 @@ class IncidentState(TypedDict):
 
     # LLM message history.
     messages: Annotated[list[AnyMessage], add_messages]
+
+
+def new_incident_state(
+    *,
+    tenant_id: UUID,
+    incident_id: UUID,
+    correlation_id: UUID,
+    trigger: TriggerRef,
+) -> IncidentState:
+    """The initial graph state for a freshly-ingested incident — every channel
+    at its empty starting value. The ``incidents`` row must already exist
+    (the ingest service creates it before starting the run)."""
+    return IncidentState(
+        tenant_id=tenant_id,
+        incident_id=incident_id,
+        correlation_id=correlation_id,
+        trigger=trigger,
+        plan=None,
+        evidence=[],
+        hypothesis=None,
+        proposed_action=None,
+        approval=None,
+        remediation_result=None,
+        verification_result=None,
+        messages=[],
+    )
