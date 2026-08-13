@@ -7,3 +7,14 @@ admin_cidr_blocks = ["203.0.113.4/32"]
 # Optional overrides — defaults are in variables.tf
 # aws_region   = "us-east-1"
 # cluster_name = "sentinel-phase0"
+
+# --- Throwaway demo? Uncomment these so `terraform destroy` is one step. ---
+# Leave them OFF (the defaults) for anything you intend to keep.
+# db_deletion_protection = false
+# db_skip_final_snapshot = true
+
+# Cost note: this stack is NOT free-tier (EKS control plane, 3 NAT gateways,
+# t3.medium nodes, db.t4g.small RDS ≈ $270-330/mo if left running). The demo
+# pattern is apply -> run -> destroy in one session (~a few dollars). Shrink
+# further if you like: node_desired_size = 2 is already lean; a single NAT
+# would cut cost but weakens HA — a conscious change, not a default.

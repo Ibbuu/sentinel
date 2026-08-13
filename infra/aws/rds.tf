@@ -39,6 +39,18 @@ variable "db_allocated_storage" {
   default     = 20
 }
 
+variable "db_deletion_protection" {
+  description = "Block accidental RDS deletion. Production-safe default; set false for a throwaway demo so `terraform destroy` works in one step."
+  type        = bool
+  default     = true
+}
+
+variable "db_skip_final_snapshot" {
+  description = "Skip the final snapshot on destroy. Default keeps the snapshot (safe); set true for a throwaway demo."
+  type        = bool
+  default     = false
+}
+
 resource "aws_db_subnet_group" "sentinel" {
   name       = "${var.cluster_name}-rds"
   subnet_ids = module.vpc.private_subnets
@@ -85,10 +97,10 @@ resource "aws_db_instance" "sentinel" {
   publicly_accessible    = false
 
   backup_retention_period   = 7
-  deletion_protection       = true
+  deletion_protection       = var.db_deletion_protection
   copy_tags_to_snapshot     = true
-  skip_final_snapshot       = false
-  final_snapshot_identifier = "${var.cluster_name}-postgres-final"
+  skip_final_snapshot       = var.db_skip_final_snapshot
+  final_snapshot_identifier = var.db_skip_final_snapshot ? null : "${var.cluster_name}-postgres-final"
 }
 
 # Connection metadata only — NO password. The password lives in the
