@@ -29,7 +29,7 @@ output "rds_connection_secret_arn" {
 
 output "rds_master_secret_arn" {
   description = "AWS-managed Secrets Manager ARN holding the auto-rotated master password (ADR 0009)."
-  value       = aws_db_instance.sentinel.master_user_secret[0].arn
+  value       = aws_db_instance.sentinel.master_user_secret[0].secret_arn
 }
 
 output "rca_bucket_name" {
