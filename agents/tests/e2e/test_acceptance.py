@@ -50,16 +50,18 @@ def _incident_status(api: httpx.Client, incident_id: str, *, want: str) -> Calla
     return check
 
 
-def _trigger_alert(api: httpx.Client) -> str:
-    resp = api.post("/v1/alerts/alertmanager", json=_ALERT)
+def _trigger_alert(api: httpx.Client, auth: dict[str, str]) -> str:
+    resp = api.post("/v1/alerts/alertmanager", json=_ALERT, headers=auth)
     assert resp.status_code == 202, resp.text
     ingested = resp.json()["ingested"]
     assert ingested and ingested[0]["deduped"] is False
     return str(ingested[0]["incident_id"])
 
 
-def test_happy_path_approve(api: httpx.Client, wait_until: Callable[..., Any]) -> None:
-    incident_id = _trigger_alert(api)
+def test_happy_path_approve(
+    api: httpx.Client, webhook_auth: dict[str, str], wait_until: Callable[..., Any]
+) -> None:
+    incident_id = _trigger_alert(api, webhook_auth)
 
     approval = wait_until(_pending_approval(api, incident_id))
     assert approval["proposed_action"]["action_type"]  # a remediation was proposed
@@ -75,8 +77,10 @@ def test_happy_path_approve(api: httpx.Client, wait_until: Callable[..., Any]) -
     assert detail["verifications"][0]["outcome"] == "succeeded"
 
 
-def test_rejection_path(api: httpx.Client, wait_until: Callable[..., Any]) -> None:
-    incident_id = _trigger_alert(api)
+def test_rejection_path(
+    api: httpx.Client, webhook_auth: dict[str, str], wait_until: Callable[..., Any]
+) -> None:
+    incident_id = _trigger_alert(api, webhook_auth)
 
     approval = wait_until(_pending_approval(api, incident_id))
     decide = api.post(

@@ -12,7 +12,7 @@ from contextlib import AbstractAsyncContextManager, asynccontextmanager
 
 from fastapi import Depends, FastAPI
 
-from sentinel.api.dependencies import operator
+from sentinel.api.dependencies import alert_webhook_auth, operator
 from sentinel.api.routes import alerts, approvals, health, incidents
 from sentinel.api.runtime import IncidentRuntime, build_runtime
 from sentinel.config import Settings, get_settings
@@ -37,10 +37,11 @@ def create_app(
                 app.state.ready = False
 
     app = FastAPI(title="Project Sentinel", version="1.0.0", lifespan=lifespan)
-    # Every /v1 route requires X-Sentinel-Operator (design §7); health does not.
-    v1_auth = [Depends(operator)]
+    # Operator routes require X-Sentinel-Operator (design §7); the machine
+    # webhook uses a shared bearer token instead (ADR 0008); health is open.
+    operator_auth = [Depends(operator)]
     app.include_router(health.router)
-    app.include_router(alerts.router, prefix="/v1", dependencies=v1_auth)
-    app.include_router(incidents.router, prefix="/v1", dependencies=v1_auth)
-    app.include_router(approvals.router, prefix="/v1", dependencies=v1_auth)
+    app.include_router(alerts.router, prefix="/v1", dependencies=[Depends(alert_webhook_auth)])
+    app.include_router(incidents.router, prefix="/v1", dependencies=operator_auth)
+    app.include_router(approvals.router, prefix="/v1", dependencies=operator_auth)
     return app

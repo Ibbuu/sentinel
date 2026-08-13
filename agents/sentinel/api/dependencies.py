@@ -1,9 +1,10 @@
 """FastAPI dependencies: operator identity, the runtime, and a scoped repo."""
 
+import secrets
 from collections.abc import AsyncIterator
 from typing import Annotated
 
-from fastapi import Depends, Header, Request
+from fastapi import Depends, Header, HTTPException, Request, status
 
 from sentinel.api.runtime import IncidentRuntime
 from sentinel.config import Settings
@@ -25,6 +26,23 @@ def get_runtime(request: Request) -> IncidentRuntime:
 def get_app_settings(request: Request) -> Settings:
     settings: Settings = request.app.state.settings
     return settings
+
+
+async def alert_webhook_auth(
+    request: Request, authorization: Annotated[str | None, Header()] = None
+) -> None:
+    """Auth for the machine webhook routes (ADR 0008). Alertmanager sends
+    ``Authorization: Bearer <token>`` (its ``httpConfig.authorization``); no
+    operator header. Fail closed: if no token is configured, the ingress is
+    shut (503) rather than open."""
+    expected = get_app_settings(request).alert_webhook_token
+    if not expected:
+        raise HTTPException(
+            status.HTTP_503_SERVICE_UNAVAILABLE, "alert webhook token not configured"
+        )
+    presented = authorization.removeprefix("Bearer ") if authorization else ""
+    if not secrets.compare_digest(presented, expected):
+        raise HTTPException(status.HTTP_401_UNAUTHORIZED, "invalid webhook token")
 
 
 async def get_repo(

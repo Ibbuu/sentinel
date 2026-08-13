@@ -58,8 +58,17 @@ spec:
   receivers:
     - name: sentinel-api
       webhookConfigs:
-        # Replace with a URL the cluster can actually reach (see README).
+        # Replace with a URL the cluster can actually reach (see README §2).
         # NOT localhost — that resolves inside the Alertmanager pod, not on
         # the operator's machine.
         - url: http://REPLACE-WITH-REACHABLE-SENTINEL-API/v1/alerts/alertmanager
           sendResolved: false
+          # Machine auth (ADR 0008): the bearer token the API validates. The
+          # Secret below must exist in this namespace with key `token`, holding
+          # the same value as the API's SENTINEL_ALERT_WEBHOOK_TOKEN.
+          httpConfig:
+            authorization:
+              type: Bearer
+              credentials:
+                name: sentinel-alert-webhook-token
+                key: token

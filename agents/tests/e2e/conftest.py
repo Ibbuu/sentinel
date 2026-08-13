@@ -4,8 +4,10 @@ Opt-in only (``pytest -m e2e``); never in CI. These talk to a running
 Sentinel API (the local process from ADR 0006 decision (1), pointed at the
 cluster via ``kubectl port-forward``). Configure with:
 
-- ``SENTINEL_API_URL``   — the running API (default ``http://localhost:8000``)
-- ``SENTINEL_OPERATOR``  — operator identity for the header
+- ``SENTINEL_API_URL``            — the running API (default ``http://localhost:8000``)
+- ``SENTINEL_OPERATOR``           — operator identity for the header
+- ``SENTINEL_ALERT_WEBHOOK_TOKEN`` — the machine-webhook bearer token (ADR 0008),
+  matching what the API was started with
 
 If the API is unreachable, the whole tier skips with a clear message rather
 than failing — you don't want a red suite just because the demo isn't up.
@@ -21,6 +23,7 @@ import pytest
 
 _API_URL = os.environ.get("SENTINEL_API_URL", "http://localhost:8000")
 _OPERATOR = os.environ.get("SENTINEL_OPERATOR", "e2e-operator")
+_WEBHOOK_TOKEN = os.environ.get("SENTINEL_ALERT_WEBHOOK_TOKEN", "")
 
 
 @pytest.fixture(scope="session")
@@ -36,6 +39,14 @@ def api() -> Iterator[httpx.Client]:
         pytest.skip(f"Sentinel API unhealthy at {_API_URL}: {health.status_code}")
     with client:
         yield client
+
+
+@pytest.fixture(scope="session")
+def webhook_auth() -> dict[str, str]:
+    """The bearer header the Alertmanager webhook route requires (ADR 0008)."""
+    if not _WEBHOOK_TOKEN:
+        pytest.skip("SENTINEL_ALERT_WEBHOOK_TOKEN not set — cannot post to the alerts webhook")
+    return {"Authorization": f"Bearer {_WEBHOOK_TOKEN}"}
 
 
 @pytest.fixture

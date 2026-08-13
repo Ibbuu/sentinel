@@ -475,8 +475,9 @@ That UUID is the value of `SENTINEL_DEFAULT_TENANT_ID` in `config.py`.
 ## 7. API endpoints
 
 Route table. Request/response shapes are pydantic models in
-`api/routes/*.py`. All routes require the `X-Sentinel-Operator` header
-in Phase 1.
+`api/routes/*.py`. Operator routes (incidents, approvals) require the
+`X-Sentinel-Operator` header in Phase 1; the `/alerts/*` machine webhook
+authenticates with a shared bearer token instead (ADR 0008). Health is open.
 
 | Method | Path | Purpose |
 |---|---|---|

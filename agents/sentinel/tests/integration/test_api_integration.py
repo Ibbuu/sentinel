@@ -45,11 +45,16 @@ _ALERT = {
 }
 
 
+_WEBHOOK_TOKEN = "test-webhook-token"
+_WEBHOOK_AUTH = {"Authorization": f"Bearer {_WEBHOOK_TOKEN}"}
+
+
 def _settings() -> Settings:
     return Settings(
         database_url="postgresql+psycopg://u:p@localhost/sentinel",
         s3_bucket="sentinel-test",
         anthropic_api_key="x",
+        alert_webhook_token=_WEBHOOK_TOKEN,
     )  # type: ignore[call-arg]
 
 
@@ -107,7 +112,7 @@ async def test_full_incident_lifecycle_over_http(
         _app,
     ):
         # Alert in → 202, an incident is created and the run starts.
-        resp = await client.post("/v1/alerts/alertmanager", json=_ALERT)
+        resp = await client.post("/v1/alerts/alertmanager", json=_ALERT, headers=_WEBHOOK_AUTH)
         assert resp.status_code == 202
         ingested = resp.json()["ingested"]
         assert len(ingested) == 1 and ingested[0]["deduped"] is False
@@ -150,15 +155,19 @@ async def test_duplicate_alert_is_deduped(
         runtime,
         _app,
     ):
-        first = (await client.post("/v1/alerts/alertmanager", json=_ALERT)).json()["ingested"][0]
-        second = (await client.post("/v1/alerts/alertmanager", json=_ALERT)).json()["ingested"][0]
+        first = (
+            await client.post("/v1/alerts/alertmanager", json=_ALERT, headers=_WEBHOOK_AUTH)
+        ).json()["ingested"][0]
+        second = (
+            await client.post("/v1/alerts/alertmanager", json=_ALERT, headers=_WEBHOOK_AUTH)
+        ).json()["ingested"][0]
         assert first["deduped"] is False
         assert second["deduped"] is True
         assert second["incident_id"] == first["incident_id"]
         await runtime.wait_idle()
 
 
-async def test_missing_operator_header_is_rejected(
+async def test_auth_gates(
     session_factory: async_sessionmaker[AsyncSession],
     make_chat_model: Callable[[Sequence[BaseMessage]], Any],
     make_k8s_client: Callable[[Sequence[BaseTool]], Any],
@@ -170,12 +179,19 @@ async def test_missing_operator_header_is_rejected(
         _runtime,
         app,
     ):
-        # A client without the operator header → 422 (the header is required).
         async with httpx.AsyncClient(
             transport=httpx.ASGITransport(app=app), base_url="http://test"
         ) as bare:
+            # Operator routes: no operator header → 422.
             assert (await bare.get("/v1/approvals")).status_code == 422
+            # Machine webhook: no bearer token → 401 (ADR 0008), not 422.
+            assert (await bare.post("/v1/alerts/alertmanager", json=_ALERT)).status_code == 401
+            # Wrong token → 401.
+            wrong = await bare.post(
+                "/v1/alerts/alertmanager", json=_ALERT, headers={"Authorization": "Bearer nope"}
+            )
+            assert wrong.status_code == 401
 
-        # Health endpoints need no operator.
+        # Health endpoints need no auth.
         assert (await client.get("/healthz")).status_code == 200
         assert (await client.get("/readyz")).status_code == 200

@@ -4,27 +4,29 @@
 that fires when cartservice is down and an `AlertmanagerConfig` that posts the
 alert to Sentinel's webhook (`POST /v1/alerts/alertmanager`).
 
-**Written, not applied.** Three things must be resolved before this actually
-delivers an alert to the API. These are genuine chunk-6 decisions, not
-oversights — they fall out of the ADR 0006 decision (1) "run the API locally"
-choice meeting the in-cluster alerting path. Raise them in chat.
+**Written, not applied.** One blocker remains before this delivers an alert to
+the API (§2 reachability). §1 (monitoring stack) now has a values file to
+install; §3 (auth) is resolved by ADR 0008. These fall out of the ADR 0006
+decision (1) "run the API locally" choice meeting the in-cluster alerting path.
 
-## 1. There is no monitoring stack yet (blocker)
+## 1. Install the monitoring stack first
 
-The manifest uses `PrometheusRule` / `AlertmanagerConfig` CRDs,
+The manifest needs `PrometheusRule` / `AlertmanagerConfig` CRDs,
 `kube_deployment_status_replicas_available` from kube-state-metrics, and a
-Prometheus operator that selects rules by the `release:` label. **None of that
-is provisioned** — no `kube-prometheus-stack`, no Prometheus, no Alertmanager.
-The acceptance run needs it installed first, e.g.:
+Prometheus operator. Install kube-prometheus-stack with the tuned values in
+this directory — `kube-prometheus-stack.values.yaml` selects rules/configs
+cluster-wide so these manifests are picked up:
 
 ```bash
 helm repo add prometheus-community https://prometheus-community.github.io/helm-charts
 helm install kube-prometheus-stack prometheus-community/kube-prometheus-stack \
-  --namespace monitoring --create-namespace
+  --namespace monitoring --create-namespace \
+  --version <CHART_VERSION> \
+  -f k8s/observability/kube-prometheus-stack.values.yaml
 ```
 
-Whether this belongs in `k8s/` as a pinned, values-tuned install (like the MCP
-servers) or stays an operator step is a decision for chunk 6.
+Pin `<CHART_VERSION>` (resolve with `helm search repo`), same discipline as the
+MCP servers.
 
 ## 2. In-cluster Alertmanager cannot reach a laptop-local API (blocker)
 
@@ -43,14 +45,22 @@ Alertmanager pod's own loopback. Options for the demo:
 - **Or** revisit decision (1) and run the API in-cluster (then a `Service` URL
   works) — that pulls the app image + Deployment back into scope.
 
-## 3. The webhook can't send `X-Sentinel-Operator` (auth mismatch)
+## 3. Webhook auth — RESOLVED (ADR 0008)
 
-Every `/v1` route requires the `X-Sentinel-Operator` header (design §7), but
-Alertmanager's `webhookConfigs` sends a machine payload with no way to set an
-arbitrary header. A machine webhook isn't an "operator". Likely resolution: the
-`/alerts/*` routes need a *different* auth (a shared bearer token via
-`httpConfig.authorization`) rather than the operator header — a small §7 /
-ADR 0006 refinement. Flag before wiring.
+The `/alerts/*` routes now authenticate with a shared **bearer token**, not the
+operator header (ADR 0008) — a machine webhook isn't an operator. To wire it:
+
+```bash
+# The API is started with SENTINEL_ALERT_WEBHOOK_TOKEN=<token>. Put the same
+# value in a Secret this AlertmanagerConfig references:
+kubectl create secret generic sentinel-alert-webhook-token \
+  --namespace online-boutique \
+  --from-literal=token="<token>"
+```
+
+The `AlertmanagerConfig` in `cartservice-alert.yaml` already carries the
+`httpConfig.authorization` bearer reference to that Secret. No token → the API
+returns `503`; wrong token → `401`.
 
 ## What is settled
 

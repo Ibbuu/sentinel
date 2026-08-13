@@ -14,3 +14,5 @@ new one instead.
 | [0005](0005-incident-tooling-integration-strategy.md) | Incident tooling integration strategy | Accepted |
 | [0006](0006-approval-interrupt-mechanics.md) | Human-approval interrupt mechanics (Phase 1 CLI, dashboard in Phase 7) | Accepted |
 | [0007](0007-ingestion-idempotency-and-resume-flag.md) | Ingestion idempotency (fingerprint dedup) and the resume-scan flag | Accepted |
+| [0008](0008-alert-webhook-auth.md) | Machine-webhook authentication for the alerts ingress (bearer token) | Accepted |
+| [0009](0009-rds-managed-password-rotation.md) | RDS master password: AWS-managed with automatic rotation | Accepted |

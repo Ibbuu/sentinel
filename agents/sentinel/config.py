@@ -59,6 +59,12 @@ class Settings(BaseSettings):
         default_factory=lambda: ["alertname", "namespace", "pod"]
     )
 
+    # --- Ingress auth (ADR 0008) -------------------------------------------
+    # Shared bearer token the Alertmanager webhook must present on
+    # /v1/alerts/* — a machine route can't send the operator header. Unset =
+    # the alerts ingress is closed (503), so alerts never arrive unauthorated.
+    alert_webhook_token: str | None = None
+
     # --- Egress -------------------------------------------------------------
     # Notification-only Slack incoming webhook (ADR 0005 / 0007). In a real
     # deployment this is sourced from AWS Secrets Manager into the process

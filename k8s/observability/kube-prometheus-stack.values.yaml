@@ -1,0 +1,50 @@
+# Helm values for kube-prometheus-stack — the Prometheus + Alertmanager +
+# kube-state-metrics the Phase 1 acceptance alert runs on (design §9 step 3).
+#
+# WRITTEN, NOT APPLIED. Install (pin the chart version — resolve the current
+# one first and record it, like the MCP servers):
+#
+#   helm repo add prometheus-community https://prometheus-community.github.io/helm-charts
+#   helm search repo prometheus-community/kube-prometheus-stack   # pick a version
+#   helm install kube-prometheus-stack \
+#     prometheus-community/kube-prometheus-stack \
+#     --namespace monitoring --create-namespace \
+#     --version <CHART_VERSION> \
+#     -f k8s/observability/kube-prometheus-stack.values.yaml
+#
+# Minimal demo footprint: Prometheus, Alertmanager, kube-state-metrics,
+# node-exporter. Grafana off (not needed to fire an alert).
+
+# Select rules and AlertmanagerConfigs cluster-wide, so our online-boutique
+# manifests are picked up without coupling to the Helm release name/namespace.
+prometheus:
+  prometheusSpec:
+    ruleSelectorNilUsesHelmValues: false
+    ruleSelector: {}
+    ruleNamespaceSelector: {}
+    serviceMonitorSelectorNilUsesHelmValues: false
+    podMonitorSelectorNilUsesHelmValues: false
+    # A small demo cluster — cap retention and resources.
+    retention: 3d
+    resources:
+      requests:
+        cpu: 200m
+        memory: 512Mi
+
+alertmanager:
+  alertmanagerSpec:
+    alertmanagerConfigSelector: {}
+    alertmanagerConfigNamespaceSelector: {}
+    # Our AlertmanagerConfig routes by alertname; don't let the operator inject
+    # a namespace matcher that would fight it.
+    alertmanagerConfigMatcherStrategy:
+      type: None
+
+grafana:
+  enabled: false
+
+kube-state-metrics:
+  enabled: true
+
+prometheus-node-exporter:
+  enabled: true
