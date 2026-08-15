@@ -129,9 +129,17 @@ module "eks" {
   }
 
   addons = {
-    coredns                = {}
-    kube-proxy             = {}
-    vpc-cni                = {}
-    eks-pod-identity-agent = {}
+    # vpc-cni + kube-proxy must install BEFORE the node group, or nodes never
+    # get a CNI and stay NotReady (the node group then fails). coredns is a
+    # Deployment that needs a Ready node, so it stays after compute.
+    coredns    = {}
+    kube-proxy = { before_compute = true }
+    # enableNetworkPolicy makes the CNI actually enforce our NetworkPolicies —
+    # without it the default-deny manifests in k8s/security/ are inert.
+    vpc-cni = {
+      before_compute       = true
+      configuration_values = jsonencode({ enableNetworkPolicy = "true" })
+    }
+    eks-pod-identity-agent = { before_compute = true }
   }
 }

@@ -1,0 +1,31 @@
+# Allow-rules layered on top of the default-deny baseline (network-policies.yaml)
+# for the sentinel-system namespace. The base policy denies all egress except
+# DNS + intra-namespace; these are the "future NetworkPolicy allows it" rules
+# that base policy's comment anticipated.
+#
+# - 443 to the VPC + service CIDR: the Kubernetes MCP servers talk to the EKS
+#   API server (kubectl-style get/list/logs/delete). The API server's in-cluster
+#   endpoints are ENIs in the VPC (10.42.0.0/16); the `kubernetes` Service
+#   ClusterIP is in the service CIDR (172.20.0.0/16). Allow both to be robust to
+#   how the CNI evaluates the destination.
+# - 5432 to the VPC: the DB proxy pod reaches RDS (a VPC ENI) so the local API
+#   can use Postgres through a port-forward (ADR 0006 decision 1).
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-egress-apiserver-and-rds
+  namespace: sentinel-system
+spec:
+  podSelector: {}
+  policyTypes: ["Egress"]
+  egress:
+    - to:
+        - ipBlock:
+            cidr: 10.42.0.0/16
+        - ipBlock:
+            cidr: 172.20.0.0/16
+      ports:
+        - protocol: TCP
+          port: 443
+        - protocol: TCP
+          port: 5432

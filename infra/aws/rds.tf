@@ -51,6 +51,12 @@ variable "db_skip_final_snapshot" {
   default     = false
 }
 
+variable "db_backup_retention_period" {
+  description = "Automated backup retention in days. Production default 7; the AWS Free plan caps this, so set 0 for a throwaway demo."
+  type        = number
+  default     = 7
+}
+
 resource "aws_db_subnet_group" "sentinel" {
   name       = "${var.cluster_name}-rds"
   subnet_ids = module.vpc.private_subnets
@@ -58,7 +64,7 @@ resource "aws_db_subnet_group" "sentinel" {
 
 resource "aws_security_group" "rds" {
   name        = "${var.cluster_name}-rds"
-  description = "Postgres access for Sentinel — from EKS worker nodes only."
+  description = "Postgres access for Sentinel - from EKS worker nodes only."
   vpc_id      = module.vpc.vpc_id
 }
 
@@ -96,7 +102,7 @@ resource "aws_db_instance" "sentinel" {
   multi_az               = false
   publicly_accessible    = false
 
-  backup_retention_period   = 7
+  backup_retention_period   = var.db_backup_retention_period
   deletion_protection       = var.db_deletion_protection
   copy_tags_to_snapshot     = true
   skip_final_snapshot       = var.db_skip_final_snapshot

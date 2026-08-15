@@ -23,6 +23,7 @@ from uuid import UUID
 from langchain_core.runnables import RunnableConfig
 from langgraph.graph.state import CompiledStateGraph
 from langgraph.types import Command
+from pydantic import SecretStr
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from sentinel.config import Settings
@@ -183,10 +184,12 @@ async def build_runtime(settings: Settings) -> AsyncIterator[IncidentRuntime]:
             session_factory=session_factory,
             registry=registry,
             tenant_id=settings.default_tenant_id,
-            # api_key is read from ANTHROPIC_API_KEY in the environment, the
-            # same convention Phase 0 uses (config.anthropic_api_key mirrors it).
+            # Pass the key from settings explicitly — pydantic-settings loads
+            # it (from env or .env) into the Settings object, but does NOT put
+            # it in os.environ, so ChatAnthropic can't pick it up on its own.
             chat_model=ChatAnthropic(
                 model_name=settings.anthropic_model,
+                api_key=SecretStr(settings.anthropic_api_key),
                 max_tokens_to_sample=1024,
                 timeout=60.0,
                 stop=None,
