@@ -1,13 +1,28 @@
 # Phase 1 — Walking Skeleton Design
 
-**Status:** Ready to implement
-**Scope owner:** ADRs 0001, 0003, 0004, 0005, 0006 all landed
-**Estimated duration:** 3 weeks (10-15 hrs/week) or 8-10 working days full-time
+**Status:** Implemented. The walking-skeleton chain is built and proven live;
+the remediation behavior was then **advanced well past the original skeleton**
+during live fault testing (see ADRs 0011–0013). This document has been updated
+to describe the system **as built**, with those advancements folded in.
+**Scope owner:** ADRs 0001, 0003, 0004, 0005, 0006, 0008, 0009 landed; the
+Phase-1 build then produced ADRs 0010 (config-selectable LLM provider),
+0011 (agent grounding), 0012 (production hardening from fault testing),
+0013 (intelligent remediation).
+**Estimated duration:** 3 weeks (10-15 hrs/week) or 8-10 working days full-time.
 
-This document is the implementation contract for Phase 1. It exists to be
-followed, not restated: Claude Code should treat sections 3 through 7 as
-authoritative and raise anything ambiguous back to chat rather than
-inventing a resolution.
+> **What changed from the original contract (read before trusting old memory of
+> this doc):** the risk node no longer reflexively proposes "delete the pod" —
+> it **diagnoses the root cause and either applies the appropriate fix (any write
+> tool) or recommends a human fix**; the graph **loops up to 3 approved
+> remediation attempts** before escalating; terminal statuses are now
+> `closed` / `escalated` / `failed_awaiting_human` / `failed`; every RCA carries
+> a recommendation + prevention. The default LLM provider is **OpenAI** (Claude
+> billing was blocked; ADR 0010) and the write RBAC is **broadened to SRE scope**
+> (ADR 0013) — both accepted decisions. **Operational memory is NOT in Phase 1**
+> (it is Phase 4: Memory agent + Postgres MCP + pgvector RAG).
+
+This document is the implementation contract for Phase 1. Sections 3 through 7
+describe the authoritative node contracts as built.
 
 Related reading before starting:
 
@@ -37,8 +52,16 @@ Related reading before starting:
 - One MCP integration: the Kubernetes MCP server, deployed twice
   (`k8s-mcp-readonly` and `k8s-mcp-write`) per ADR 0003.
 - A `sentinel` CLI with the six commands from ADR 0006 §3.
-- The end-to-end happy path in section 9 runs, live, against the real EKS
-  cluster from Phase 0 with the Chaos Mesh fault scenario.
+- The end-to-end scenarios in section 9 run, live, against the real EKS
+  cluster from Phase 0.
+- **(Advanced, ADRs 0012–0013)** Intelligent remediation: the risk node
+  diagnoses root cause and chooses the appropriate fix from the full write
+  toolset (delete / scale / SSA-patch a manifest / create a resource) or
+  recommends a human fix; a **capped 3-attempt remediation loop**;
+  `escalated` / `resolved` outcomes; grounded verification (service-scoped,
+  stable-passes); resilience (terminal-error handling, orphan reconciliation,
+  LLM retries). These exceed the original skeleton but are proven live and
+  gate-green.
 
 ### What Phase 1 does NOT ship (deliberately)
 
@@ -180,6 +203,11 @@ class IncidentState(TypedDict):
     remediation_result: RemediationResult | None
     verification_result: VerificationResult | None
 
+    # Advanced remediation (ADR 0013)
+    recommendation: str | None          # always set once risk has run
+    remediation_attempts: int           # capped-loop counter (≤3)
+    resolved: bool                      # service already healthy → close, don't escalate
+
     # Metadata
     messages: Annotated[list[AnyMessage], add_messages]  # LLM history
 ```
@@ -196,47 +224,48 @@ the source of truth.
         START
           │
           ▼
+     supervisor ◄──────────────┐
+          │                    │
+          ▼                    │
+       planner                 │
+          │                    │
+          ▼                    │
+      kubernetes ──────────────┘  (loop: re-investigate before the next attempt)
+          │  ▲
+          ▼  │ route_after_supervisor: "proceed" once evidence exists
      supervisor
           │
           ▼
-       planner
-          │
-          ▼
-      kubernetes  ◄────────────┐
-          │                    │
-          ▼                    │  (only if plan says "gather more")
-     supervisor ────────────────┘
-          │
-          ▼
         risk          ── interrupt() ──► [operator via CLI/API]
-          │                                     │
+          │  (recommend-only: no action to approve → straight to RCA sink)
           │◄──────── Command(resume=...) ───────┘
           │
-     ┌────┴────┐
-     ▼         ▼
- automation    END           (rejection: skip automation, go straight to
-     │                        RCA sink with status=failed_awaiting_human)
+     ┌────┴─────────┐
+     ▼              ▼
+ automation      rca_sink        (rejected → failed_awaiting_human;
+     │                            recommend-only → escalated)
      ▼
 verification
-     │
-     ▼
-   [RCA sink]
-     │
-     ▼
-       END
+     │  route_after_verification
+     ├──── recovered ──────────► rca_sink → END   (status=closed)
+     └──── not recovered & attempts < 3 ──► kubernetes  (try a different fix)
+                     attempts == 3 ───────► rca_sink → END   (status=escalated)
 ```
 
-**Supervisor is visited twice.** First to route from the trigger to the
-planner; second to decide whether the Kubernetes agent's evidence is
-enough or another investigation loop is needed. In Phase 1 the "loop
-again" branch is a stub — the supervisor always proceeds to the risk
-node after one Kubernetes pass. The stub exists so that Phase 2's real
-Correlation/RCA agents slot into the same shape without a graph rewrite.
+**Supervisor is visited on every investigation pass.** First it routes the
+trigger to the planner; once evidence exists it returns `"proceed"` toward the
+risk node. On a remediation-loop iteration the graph re-enters `kubernetes`
+(re-investigate) → `supervisor` → `risk`, so each retry reasons over fresh
+state. The capped loop (≤3 attempts, ADR 0013) is the honest generalization of
+the old "gather more evidence" stub.
 
-**The RCA sink** is a single node (`documentation` in Phase 3+) that in
-Phase 1 does the minimum: writes a plain-text RCA to the events log and
-to S3, emits `RCAGenerated`, `IncidentClosed`, `MemoryUpdated`. Full RCA
-generation is Phase 3.
+**The RCA sink** (the `documentation` node in Phase 4+) writes a plain-text RCA
+— root cause, what was done, outcome, **recommendation, and prevention** — to
+the events log and S3, and sets the terminal status: `closed` (verified fix or
+already-healthy), `escalated` (diagnosed + recommendation, not auto-fixable or
+attempts exhausted), `failed_awaiting_human` (operator rejected), or `failed`
+(a node error). It emits `RCAGenerated`, `IncidentClosed`, `MemoryUpdated`. The
+full Documentation + Memory agents are Phase 4.
 
 ### 3.3 Checkpointer
 
@@ -288,62 +317,90 @@ outside is a design change and belongs in a new ADR.
   This is the strong version of the read-only-by-default principle —
   the write server isn't even in this node's tool set.
 - **Invariants:**
-  - Every tool call and its result is persisted before returning.
-  - Uses the Claude Agent SDK inside this node for the multi-tool
-    autonomous sub-loop (ADR 0001) — the supervisor only sees one node
-    finish.
+  - Every tool call and its result is persisted before returning (via an
+    `_EvidenceRecorder` callback, so failed calls are recorded too).
+  - The multi-tool autonomous sub-loop runs on LangGraph's
+    `create_react_agent` (ADR 0001 amendment), not the Claude Agent SDK —
+    this keeps the node provider-agnostic (ADR 0010). The supervisor still
+    only sees one node finish.
+  - **Deep, failure-aware diagnosis (ADR 0013):** it lists the namespace to
+    resolve the alert's short service name to the exact failing pod's FULL
+    name, then gathers the waiting/terminated reason, exit code, restart
+    count, events, current+previous logs, resource limits, **and the owning
+    Deployment manifest** (so a spec-level fix is constructable). If a pod is
+    Running but its logs show a dependency error, it investigates that
+    dependency too.
 
 ### 4.4 Risk (with human interrupt)
 
 - **Input:** `IncidentState` with `evidence`.
-- **Output:** `IncidentState` with `hypothesis`, `proposed_action`, and
-  `approval` set.
-- **Side effects (before interrupt, one transaction):**
-  - Writes one `hypotheses` row.
-  - Writes one `approvals` row with `decision = NULL` (pending), full
-    proposed action, reason, expected impact, risk score, rollback
-    plan, and structured verification checks (see ADR 0004 §Amendment
-    (verification as structured checks)).
-  - Emits `HypothesisGenerated` and `ApprovalRequested`.
-  - Calls `interrupt()` with a lightweight reference:
-    `{"approval_id": ..., "summary": ...}`.
-- **Side effects (after resume, one transaction):**
-  - Updates the same `approvals` row with `decision`, `decided_at`,
-    `decided_by`, and `decision_notes` from the `Command(resume=...)`
-    payload.
-  - Emits `ApprovalGranted` or `ApprovalRejected`.
-- **MCP tools:** none. Reasoning-only node.
+- **Output:** `IncidentState` with `hypothesis`, `recommendation`, and
+  (when the agent proposes an action) `proposed_action` + `approval`; or
+  `resolved=True` when the service is already healthy.
+- **What it does (ADR 0013):** it reasons like an SRE — **diagnose** the root
+  cause, then decide:
+  - `remediable=True` → propose the single best next action from the **real
+    write toolset** (`pods_delete`, `resources_scale`,
+    `resources_create_or_update` for spec fixes, `resources_delete`, …) with
+    structured verification, and request approval (below).
+  - `remediable=False` → no action; the `recommendation` is the deliverable
+    and the incident routes to the sink as **`escalated`**.
+  - `already_resolved=True` (the service is healthy — a transient alarm) →
+    no action, routes to the sink as **`closed` (resolved)**. It never takes
+    a destructive action on a healthy pod.
+  - `recommendation` is **always** produced.
+- **Side effects (remediable path, before interrupt, one transaction):**
+  writes one `hypotheses` row; writes one pending `approvals` row (full
+  proposed action incl. the recommendation, reason, expected impact, risk
+  score, rollback plan, structured verification checks); emits
+  `HypothesisGenerated` + `ApprovalRequested`; calls `interrupt()` with
+  `{"approval_id": ..., "summary": ...}`.
+- **Side effects (recommend-only / resolved path):** writes the `hypotheses`
+  row + emits `HypothesisGenerated`, then returns **without** an approval or
+  interrupt.
+- **Side effects (after resume, one transaction):** updates the `approvals`
+  row with the decision, emits `ApprovalGranted` / `ApprovalRejected`.
+- **Loop re-entry (ADR 0013):** on a retry the node re-assesses over fresh
+  evidence and is told which prior remediations failed, so it proposes a
+  *different* action or escalates.
+- **MCP tools:** none. Reasoning-only node (it names tools; automation calls
+  them).
 - **Invariants:**
-  - The `approvals` row must be persisted before `interrupt()` is
-    called — the API layer (chunk 5) that catches the interrupt reads
-    the row by `approval_id`; it doesn't reconstruct it from the
-    interrupt payload. This is the chunk-3 outbox rule applied here:
-    "the node that writes the aggregate row emits the event, in one
-    transaction."
-  - Verification checks are structured JSON per ADR 0004 §Amendment
-    (verification as structured checks), not free text. The LLM
-    produces the structured shape; a validation pass rejects malformed
-    lists and re-prompts once, then errors (same pattern as the
-    planner's ≤3-step rule).
-  - Risk score is in [0.0, 1.0]. Phase 1 rule: score > 0.0 always
-    pauses (every write requires approval). Automatic-approval below a
-    threshold is a Phase 8 concern, not Phase 1.
+  - The `approvals` row is persisted before `interrupt()` — the API reads it
+    by `approval_id`, not from the interrupt payload.
+  - **Grounding (ADRs 0011–0013):** the proposed target must appear in the
+    tool **outputs** (not the echoed inputs); `action_type` and every
+    verification tool must be a **real** MCP tool; unparseable/ungrounded
+    output re-prompts up to 3 times, then errors. The `resource` manifest for
+    an SSA patch is deliberately exempt from target-grounding (it is
+    intentionally modified) — guarded by tool grounding + human approval.
+  - Verification checks are structured JSON per ADR 0004 §Amendment.
+  - Every write still requires human approval (Phase 1 rule; auto-approval is
+    Phase 8).
+  - **Operational memory is NOT consulted here** — that is Phase 4.
 
 ### 4.5 Automation
 
 - **Input:** `IncidentState` with `approval.decision == "approved"`.
-- **Output:** `IncidentState` with `remediation_result` set.
+- **Output:** `IncidentState` with `remediation_result` set and
+  `remediation_attempts` incremented.
 - **Side effects:**
   - Writes one `remediations` row.
   - Emits `RemediationExecuted` with the tool call's output.
-- **MCP tools:** **`k8s-mcp-write` only.** Scoped by RBAC (ADR 0003) to
-  the `online-boutique` namespace for Phase 1.
+- **MCP tools:** **`k8s-mcp-write` only.** RBAC (ADR 0003, broadened in
+  ADR 0013) is scoped to the `online-boutique` namespace but now covers the
+  resources an SRE remediates (services, configmaps, PVCs, resourcequotas,
+  networkpolicies, HPAs, PDBs, …) — never nodes or cluster-scoped resources.
 - **Invariants:**
-  - Called only when the graph resumed with `approved`. If the approval
-    was rejected, this node is skipped entirely.
-  - One remediation action per invocation. No multi-step
-    "restart pod then scale deployment" chains — that's a Phase 3
-    concern, needs its own risk assessment for each step.
+  - Called only when the graph resumed with `approved`.
+  - It looks up the write tool named by `proposed_action.action_type` and
+    invokes it with `action_input`; an unknown tool or a raised error is a
+    recorded `failed` remediation, not a crash. `resources_create_or_update`
+    wants the manifest as a *string*, so a JSON object is serialized
+    defensively (ADR 0013).
+  - One action per invocation, but the graph may loop up to **3 approved
+    attempts** (each separately approved) so an incident that needs a
+    sequence — or an alternative after a failure — is handled (ADR 0013).
 
 ### 4.6 Verification
 
@@ -351,34 +408,39 @@ outside is a design change and belongs in a new ADR.
 - **Output:** `IncidentState` with `verification_result` set.
 - **Side effects:** writes one `verifications` row; emits
   `VerificationSucceeded` or `VerificationFailed`.
-- **MCP tools:** `k8s-mcp-readonly` (checks the pod is running, no
-  restarts, etc.).
+- **MCP tools:** `k8s-mcp-readonly`.
 - **Invariants:**
   - Checks are declared as structured JSON in the approval's
-    `verification` field (from the risk node), per ADR 0004 §Amendment
-    (verification as structured checks). The verification node
-    iterates the list, calls each named tool with the given args, and
-    evaluates each assertion. No LLM interpretation between "what was
-    promised" and "what was checked" — that's what makes this invariant
-    actually enforceable.
-  - Failed MCP calls become failed checks (assertion evaluates false),
-    not exceptions — same principle as the Kubernetes node from chunk
-    3: partial verification is more useful than an aborted run.
+    `verification` field (from the risk node), per ADR 0004 §Amendment. The
+    node calls each named tool and evaluates each assertion — no LLM
+    interpretation between "what was promised" and "what was checked".
+  - **Honest recovery, not a false pass (ADR 0012):** the check must be
+    scoped to the specific service (`labelSelector: app=<svc>`), and it must
+    pass on **several consecutive polls** — a CrashLoopBackOff pod is briefly
+    "Running" between crashes, so a single/first-pass check would falsely
+    succeed. MCP content-block output is flattened to text so `contains`
+    assertions work.
+  - Failed MCP calls become failed checks, not exceptions (partial
+    verification beats an aborted run).
 
 ### 4.7 RCA sink
 
 - **Input:** `IncidentState` fully populated.
-- **Output:** `IncidentState` unchanged; sets `incidents.status` to
-  `closed` (or `failed_awaiting_human` on rejection paths).
+- **Output:** `IncidentState` unchanged; sets `incidents.status`.
+- **Final status (ADR 0013):** `failed_awaiting_human` (operator rejected);
+  `escalated` (no approval — recommend-only, or attempts exhausted); `closed`
+  (verified fix, or `resolved` = already healthy); otherwise `failed`.
 - **Side effects:**
-  - Writes a plain-text RCA to `events` and to
-    `s3://<bucket>/rca/{tenant_id}/{incident_id}.md`.
-  - Emits `RCAGenerated`, `IncidentClosed`, `MemoryUpdated`.
+  - Writes a plain-text RCA — root cause, actions, outcome, **Recommended
+    remediation, and Prevention** — to `events` and to
+    `s3://<bucket>/rca/{tenant_id}/{incident_id}.md`. The recommendation is
+    appended verbatim so it never depends on the narrator.
+  - Emits `RCAGenerated`, `IncidentClosed`, `MemoryUpdated` (the last is a
+    stub in Phase 1 — the real Memory agent is Phase 4).
 - **MCP tools:** none. LLM produces the plain-text RCA.
 - **Invariants:**
-  - Never fails the incident. If the LLM errors here, the sink writes a
-    "RCA generation failed, see event log for details" placeholder and
-    still closes the incident.
+  - Never fails the incident. If the LLM errors, it writes a placeholder and
+    still closes; if S3 is down, it logs and still closes.
 
 ---
 
@@ -417,10 +479,21 @@ additions).
 **Rejection path:** `ApprovalRequested → ApprovalRejected → RCAGenerated
 → IncidentClosed(status=failed_awaiting_human) → MemoryUpdated`.
 
-**Verification failed path:** `VerificationFailed → RCAGenerated →
-IncidentClosed(status=failed) → MemoryUpdated`. Phase 1 stops here. The
-Correlation-agent-driven "try again with a different remediation" loop
-is a Phase 2+ concern.
+**Recommend-only / escalation path (ADR 0013):** when the agent cannot safely
+auto-fix, no `ApprovalRequested` is emitted; the flow is
+`HypothesisGenerated → RCAGenerated → IncidentClosed(status=escalated) →
+MemoryUpdated`, and the RCA carries the recommendation.
+
+**Retry loop (ADR 0013):** on `VerificationFailed` with attempts remaining, the
+graph re-investigates and the risk node proposes a different remediation —
+another `EvidenceCollected × N → HypothesisGenerated → ApprovalRequested →
+… → RemediationExecuted → Verification…` cycle, up to 3 attempts, then
+`IncidentClosed(status=escalated)`. (The original single-shot
+`VerificationFailed → status=failed` behavior was replaced by this loop.)
+
+**Already-healthy path:** a transient alarm on a healthy service resolves with
+no action: `HypothesisGenerated → RCAGenerated → IncidentClosed(status=closed)
+→ MemoryUpdated`.
 
 ---
 
@@ -436,27 +509,41 @@ Extend `infra/aws/` with a small module for RDS (`infra/aws/rds.tf`):
   group.
 - Storage: 20 GB gp3, encrypted with the same KMS key used for K8s
   secrets encryption.
-- Automated backups: 7-day retention.
-- Deletion protection: enabled.
+- Automated backups: 7-day retention (production default).
+- Deletion protection: enabled (production default).
 - No public accessibility.
-- Password stored in AWS Secrets Manager; the RDS resource references
-  it, the Kubernetes deployment pulls it via ExternalSecrets (a small
-  addition to `k8s/security/` in this phase).
+- **Password: AWS-managed master password with automatic rotation
+  (ADR 0009)** — never in Terraform state. Two Secrets Manager entries: the
+  managed `master_user_secret` (password) and a connection-metadata secret;
+  the operator builds `DATABASE_URL` from both. **ExternalSecrets was
+  deferred** — the Phase-1 local API process reads the secret directly; a
+  cluster consumer (ExternalSecrets) revisits when the app runs in-cluster
+  (Phase 5.5/7).
 
-Multi-AZ, PostgresSQL parameter tuning, read replicas — Phase 8 hardening.
+> **Demo overrides (gitignored `terraform.tfvars`):** the acceptance runs
+> used AWS-Free-Plan-eligible sizes (`db.t4g.micro`), backup retention 0, and
+> `deletion_protection=false` / `skip_final_snapshot=true` for one-step
+> teardown. The repo defaults above are the honest production values; both are
+> variables (`db_instance_class`, `db_backup_retention_period`,
+> `db_deletion_protection`, `db_skip_final_snapshot`).
 
-### 6.2 Migration `0001_phase1_core.sql`
+Multi-AZ, Postgres parameter tuning, read replicas — Phase 8 hardening.
 
-Implements exactly the schema from ADR 0004 (as amended for manual
-incidents). One file, applied via Alembic. No changes to the schema
-during Phase 1 — if we discover a gap during implementation, that's a
-new ADR and a `0002_*.sql`.
+### 6.2 Migrations
 
-I'm not restating the DDL here; it's in ADR 0004 verbatim. Claude Code
-should copy that DDL into the migration file exactly, add an `alembic
-revision` header, and add a `DROP` block for `downgrade()`. If any DDL
-statement in ADR 0004 fails on Postgres 16, that's a chat conversation
-(possibly a small ADR amendment), not a silent local fix.
+Applied via Alembic; each is a `.py` that executes a sibling `.sql`
+statement-by-statement. The Phase-1 schema landed as five migrations (each
+gap from ADR 0004 became a new ADR + migration, as intended):
+
+- `0001_phase1_core` — the ADR 0004 schema (as amended for manual incidents).
+- `0002_event_deliveries` — per-subscriber outbox delivery tracking.
+- `0003_verification_jsonb` — `approvals.verification` as JSONB.
+- `0004_dedup_and_resumeable` — ingestion dedup fingerprint +
+  `approvals.resumeable`.
+
+`0004` is head. (An interim `0005_incident_memory` was built and then removed:
+operational memory belongs to Phase 4, done the architecture's way — a Memory
+agent through a Postgres MCP server with pgvector RAG — not a hand-rolled table.)
 
 ### 6.3 Data seeding
 
@@ -537,46 +624,48 @@ executes a wrong action.
 
 ## 9. Acceptance criteria
 
-**Phase 1 is done when this scenario runs end-to-end against the real
-Phase 0 EKS cluster:**
+**Status: the core chain is proven live, repeatedly. Two acceptance items
+below are not yet exercised live** (marked ⧗) — they are the honest remaining
+Phase-1 gaps.
 
-1. Apply the `cartservice-pod-failure.yaml` Chaos Mesh manifest from
-   `k8s/chaos-mesh/`.
-2. The cartservice pod fails and stays down.
-3. An existing Alertmanager rule (added in this phase to
-   `k8s/observability/`) fires and posts to
-   `POST /alerts/alertmanager`.
-4. The Supervisor → Planner → Kubernetes chain runs. The Kubernetes
-   agent uses `k8s-mcp-readonly` to describe the pod, list recent
-   events, and pull the last 100 lines of the previous container's
-   logs. It records 3-5 evidence rows.
-5. The Risk agent proposes a remediation (delete the pod so its
-   Deployment recreates it) with a risk score, rollback plan, and
-   verification checks. Calls `interrupt()`.
-6. A Slack message posts to `#sentinel-approvals` with the summary and
-   a link back.
-7. The operator runs:
-   ```
-   sentinel approvals pending
-   sentinel approvals show <id>
-   sentinel approvals decide <id> --approve --notes "OK"
-   ```
-8. The Automation agent uses `k8s-mcp-write` to delete the pod.
-9. The Verification agent confirms the pod is Running again.
-10. The RCA sink writes a plain-text RCA to the events log and to S3.
-11. The incident row transitions to `status=closed`.
-12. Running `sentinel incidents show <incident_id>` prints the full
-    incident with all linked children.
+The end-to-end flow, run against the real Phase 0 EKS cluster:
 
-**Rejection scenario:** repeat, but at step 7 use `--reject`. Steps 8-9
-are skipped; step 10 still runs; step 11 sets status to
-`failed_awaiting_human`.
+1. A real fault is induced (OOMKilled / ImagePullBackOff / CrashLoop /
+   scaled-to-zero, or a Chaos Mesh manifest).
+2. ⧗ An Alertmanager rule fires and posts to `POST /alerts/alertmanager`.
+   **Not yet wired live** — every run to date used a synthetic Alertmanager
+   payload posted directly to the webhook (the `-m e2e` suite does this, and
+   `k8s/observability/` documents the real rule as a manual step).
+3. Supervisor → Planner → Kubernetes investigates via `k8s-mcp-readonly` and
+   records evidence rows (pod status/logs/events + the owning Deployment).
+4. The Risk agent **diagnoses the root cause** and either proposes the
+   appropriate fix (e.g. raise the memory limit for OOM, scale up a
+   scaled-to-zero workload, delete a transiently-stuck pod) with a risk
+   score, rollback plan, and verification checks, or **recommends** a human
+   fix. Calls `interrupt()` when it proposes an action.
+5. ⧗ A Slack message posts to `#sentinel-approvals`. **Implemented but not
+   exercised live** (no webhook configured).
+6. The operator runs `sentinel approvals pending / show <id> / decide <id>
+   --approve`.
+7. The Automation agent applies the approved action via `k8s-mcp-write`.
+8. The Verification agent confirms the **specific service** recovered
+   (scoped + stable). If it did not and attempts remain, the graph loops and
+   the agent tries a different fix (≤3 attempts).
+9. The RCA sink writes an RCA (with recommendation + prevention) to the
+   events log and S3, and sets the terminal status.
+10. `sentinel incidents show <incident_id>` prints the incident + children.
 
-**Manual-trigger scenario:** the same investigation runs starting from
-`sentinel incidents report` with `--severity sev3 --suspected-service
-cartservice`. Everything from step 4 onward is identical.
+**Outcomes proven live (the `-m e2e` suite, against real faults):**
+- Resolvable fault (OOM) → **`closed`** with a succeeded remediation.
+- Un-auto-fixable fault (ImagePull) → **`escalated`** with a recommendation.
+- Healthy service (transient alarm) → **`closed` (resolved)**, no action.
+- Operator rejects → **`failed_awaiting_human`**, no remediation.
+- Manual-report trigger → owned to a terminal state.
+- Duplicate alert → deduped into one incident.
 
-Three scenarios, all working live. That's Phase 1 done.
+**That's Phase 1's core, done and exceeded.** The two ⧗ items (a live
+Alertmanager rule; a live Slack notification) are the remaining work to satisfy
+§9 to the letter.
 
 ---
 

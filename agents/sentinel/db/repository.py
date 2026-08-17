@@ -32,6 +32,9 @@ from sentinel.db.models import (
     Verification,
 )
 
+#: Incident statuses that are terminal — an incident in one of these is done.
+_TERMINAL_INCIDENT_STATUSES = frozenset({"closed", "failed", "failed_awaiting_human", "rejected"})
+
 
 class TenantScopedRepository:
     """Data access for exactly one tenant.
@@ -449,3 +452,20 @@ class TenantScopedRepository:
         incident.status = status
         incident.closed_at = datetime.now(UTC)
         await self._session.flush()
+
+    async def find_orphaned_incidents(self) -> Sequence[Incident]:
+        """Non-terminal incidents with no undecided approval — graph runs whose
+        process died before reaching (or after passing) the approval interrupt,
+        so nothing will ever resume them. The startup scan fails these rather
+        than leave them stranded at 'open' forever. Incidents that are awaiting a
+        human decision (a pending approval) are deliberately excluded: those are
+        resumeable, not orphaned."""
+        pending_incident_ids = select(Approval.incident_id).where(
+            Approval.tenant_id == self._tenant_id, Approval.decision.is_(None)
+        )
+        stmt = select(Incident).where(
+            Incident.tenant_id == self._tenant_id,
+            Incident.status.not_in(_TERMINAL_INCIDENT_STATUSES),
+            Incident.id.not_in(pending_incident_ids),
+        )
+        return (await self._session.execute(stmt)).scalars().all()

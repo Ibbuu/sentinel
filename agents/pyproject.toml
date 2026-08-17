@@ -48,9 +48,10 @@ testpaths = ["tests", "sentinel/tests"]
 python_files = ["test_*.py"]
 # Exclude the integration tier by default so a bare `pytest` stays offline
 # (no Docker). The integration CI job overrides this with `-m integration`.
-addopts = "-ra --strict-markers -m 'not integration and not e2e'"
+addopts = "-ra --strict-markers -m 'not integration and not e2e and not eval'"
 asyncio_mode = "auto"
 markers = [
     "integration: requires Docker (testcontainers Postgres); excluded from the default run",
     "e2e: requires live EKS + real Anthropic (costs money); opt-in via -m e2e, never in CI",
+    "eval: LLM quality eval against the configured provider (costs LLM tokens); opt-in via -m eval, never in CI",
 ]

@@ -31,14 +31,19 @@ def api() -> Iterator[httpx.Client]:
     client = httpx.Client(
         base_url=_API_URL, headers={"X-Sentinel-Operator": _OPERATOR}, timeout=30.0
     )
+    # The health probe below issues a request, which opens the client; a later
+    # ``with client:`` would then raise "Cannot open a client instance more than
+    # once", so close it explicitly in a finally instead of re-entering it.
     try:
-        health = client.get("/healthz")
-    except httpx.HTTPError as exc:
-        pytest.skip(f"Sentinel API not reachable at {_API_URL}: {exc}")
-    if health.status_code != 200:
-        pytest.skip(f"Sentinel API unhealthy at {_API_URL}: {health.status_code}")
-    with client:
+        try:
+            health = client.get("/healthz")
+        except httpx.HTTPError as exc:
+            pytest.skip(f"Sentinel API not reachable at {_API_URL}: {exc}")
+        if health.status_code != 200:
+            pytest.skip(f"Sentinel API unhealthy at {_API_URL}: {health.status_code}")
         yield client
+    finally:
+        client.close()
 
 
 @pytest.fixture(scope="session")

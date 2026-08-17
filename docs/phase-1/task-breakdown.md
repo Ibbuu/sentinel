@@ -1,6 +1,12 @@
 # Phase 1 — Task Breakdown (PR-sized chunks)
 
-**Status:** Awaiting chat review
+**Status:** All six chunks implemented. Chunk 6's live acceptance ran on real
+EKS, after which the remediation behavior was advanced past the original
+skeleton (ADRs 0011–0013 — intelligent diagnose/remediate-or-recommend, capped
+loop, hardening). Remaining to close Phase 1 to the letter: a live Alertmanager
+rule + a live Slack notification (§9 of `design.md`). Memory was deliberately
+deferred to Phase 4. See `design.md` (updated to match the build) and ADRs
+0010–0013 for what actually shipped.
 **Companion to:** `docs/phase-1/design.md` (the implementation contract)
 
 This file slices Phase 1 into six independently reviewable, independently

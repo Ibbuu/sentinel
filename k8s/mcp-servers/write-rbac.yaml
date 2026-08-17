@@ -1,21 +1,45 @@
-# Least-privilege RBAC for the write-scoped Kubernetes MCP server (ADR 0003).
-# A namespaced Role in online-boutique — NOT a ClusterRole — granting only the
-# verbs Phase 1 remediations need: delete a pod (its Deployment recreates it),
-# and patch/scale a Deployment. Bound to the k8s-mcp-write ServiceAccount,
-# which lives in sentinel-system (a RoleBinding may reference a subject in
-# another namespace).
+# RBAC for the write-scoped Kubernetes MCP server (ADR 0003, broadened in
+# ADR 0013). Still a namespaced Role in online-boutique — NOT a ClusterRole, so
+# the blast radius is exactly the demo app's namespace — but covering the
+# resources a human SRE actually remediates so the agent can RESOLVE (not just
+# recommend) config/network/storage/quota/autoscaling issues. Every write is
+# still gated by the human-approval flow (ADR 0006); the namespace boundary and
+# that approval are the safety, not a thin verb list. Bound to the
+# k8s-mcp-write ServiceAccount in sentinel-system (a RoleBinding may reference a
+# subject in another namespace).
 apiVersion: rbac.authorization.k8s.io/v1
 kind: Role
 metadata:
   name: k8s-mcp-write
   namespace: online-boutique
 rules:
+  # Core workload + config + storage the agent restarts, patches, or creates.
   - apiGroups: [""]
-    resources: ["pods"]
-    verbs: ["get", "list", "delete"]
+    resources:
+      ["pods", "services", "configmaps", "secrets", "persistentvolumeclaims", "resourcequotas"]
+    verbs: ["get", "list", "create", "update", "patch", "delete"]
+  # Workload controllers.
   - apiGroups: ["apps"]
-    resources: ["deployments", "deployments/scale"]
-    verbs: ["get", "list", "patch", "update"]
+    resources:
+      [
+        "deployments",
+        "deployments/scale",
+        "statefulsets",
+        "statefulsets/scale",
+        "daemonsets",
+        "replicasets",
+      ]
+    verbs: ["get", "list", "create", "update", "patch", "delete"]
+  # Networking, autoscaling, disruption budgets — common SRE remediations.
+  - apiGroups: ["networking.k8s.io"]
+    resources: ["networkpolicies", "ingresses"]
+    verbs: ["get", "list", "create", "update", "patch", "delete"]
+  - apiGroups: ["autoscaling"]
+    resources: ["horizontalpodautoscalers"]
+    verbs: ["get", "list", "create", "update", "patch", "delete"]
+  - apiGroups: ["policy"]
+    resources: ["poddisruptionbudgets"]
+    verbs: ["get", "list", "create", "update", "patch", "delete"]
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: RoleBinding

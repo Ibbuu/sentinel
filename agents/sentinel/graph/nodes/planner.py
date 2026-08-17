@@ -16,6 +16,7 @@ from langchain_core.messages import AnyMessage, HumanMessage, SystemMessage
 from sentinel.db.repository import TenantScopedRepository
 from sentinel.events.catalog import EventType, build_event
 from sentinel.events.outbox import emit
+from sentinel.graph.context import incident_focus
 from sentinel.graph.deps import ReadOnlyNodeDeps
 from sentinel.graph.state import IncidentState, Plan
 
@@ -28,8 +29,11 @@ class PlannerError(RuntimeError):
 
 def _system_prompt(tool_names: Sequence[str]) -> str:
     return (
-        "You are the planner for an incident investigation. Produce a JSON "
-        "array of at most 3 investigation steps. Each step is an object "
+        "You are the planner for a Kubernetes incident investigation. Produce a "
+        "JSON array of at most 3 investigation steps that focus on the specific "
+        "resource the incident is about — inspect that exact pod and its "
+        "namespace (its status, events, and logs) rather than cluster-wide "
+        "surveys. Each step is an object "
         '{"tool": <one of the tools below>, "rationale": <short why>}. '
         "Every step MUST name exactly one of these tools:\n"
         + ", ".join(tool_names)
@@ -76,7 +80,10 @@ async def generate_plan(
     """Prompt the model for a plan, re-prompting once on a validation error."""
     messages: list[AnyMessage] = [
         SystemMessage(_system_prompt(tool_names)),
-        HumanMessage(f"The incident trigger: {trigger_summary}"),
+        HumanMessage(
+            f"The incident concerns: {trigger_summary}. "
+            "Plan the investigation of that specific resource."
+        ),
     ]
     last_error: PlannerError | None = None
     for _attempt in range(2):
@@ -99,7 +106,7 @@ async def planner(state: IncidentState, deps: ReadOnlyNodeDeps) -> dict[str, Any
     tool_names = [t.name for t in tools]
 
     trigger = state["trigger"]
-    steps = await generate_plan(deps.chat_model, f"{trigger.kind}: {trigger.payload}", tool_names)
+    steps = await generate_plan(deps.chat_model, incident_focus(trigger), tool_names)
 
     incident_id = state["incident_id"]
     async with deps.session_factory() as session, session.begin():

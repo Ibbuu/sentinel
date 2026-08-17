@@ -16,3 +16,7 @@ new one instead.
 | [0007](0007-ingestion-idempotency-and-resume-flag.md) | Ingestion idempotency (fingerprint dedup) and the resume-scan flag | Accepted |
 | [0008](0008-alert-webhook-auth.md) | Machine-webhook authentication for the alerts ingress (bearer token) | Accepted |
 | [0009](0009-rds-managed-password-rotation.md) | RDS master password: AWS-managed with automatic rotation | Accepted |
+| [0010](0010-llm-provider-selection.md) | Config-selectable LLM provider (Anthropic or OpenAI) | Accepted |
+| [0011](0011-agent-grounding.md) | Agent grounding: evidence content, context anchoring, quality eval | Accepted |
+| [0012](0012-production-hardening-from-fault-testing.md) | Production hardening from live acceptance + fault-injection testing | Accepted |
+| [0013](0013-intelligent-remediation.md) | Intelligent remediation: diagnose, remediate-or-recommend, capped loop | Accepted |

@@ -8,8 +8,12 @@ still closes (the RCA is in the events log regardless).
 
 Final status is derived from how we got here:
 - operator rejected the remediation → ``failed_awaiting_human``
-- verification did not succeed → ``failed``
+- the agent could not safely auto-fix and handed back a recommendation
+  (no approval) → ``escalated``
+- verification / remediation did not succeed → ``failed``
 - otherwise → ``closed``
+
+Either way the RCA always carries a "Recommended remediation" section (ADR 0012).
 """
 
 from typing import Any
@@ -33,23 +37,40 @@ def _final_status(state: IncidentState) -> str:
     verification = state.get("verification_result")
     if approval is not None and approval.decision == "rejected":
         return "failed_awaiting_human"
-    if verification is not None and verification.outcome != "succeeded":
-        return "failed"
-    return "closed"
+    # No approval was created (the agent proposed no action). Either the service
+    # was already healthy — a transient alarm, so the incident is resolved — or
+    # the fix needs a human, so it is escalated with the recommendation (ADR 0012).
+    if approval is None:
+        return "closed" if state.get("resolved") else "escalated"
+    # An approved remediation whose recovery verified → resolved.
+    if verification is not None and verification.outcome == "succeeded":
+        return "closed"
+    # Reached the sink with an approved action that did not verify: the loop
+    # exhausted its attempts (the agent tried what it could). Escalate to a human
+    # with the recommendation rather than pretend success or report a bare failure.
+    return "escalated"
 
 
 async def _generate_rca(deps: ReadOnlyNodeDeps, state: IncidentState, status: str) -> str:
     hypothesis = state.get("hypothesis")
     proposed = state.get("proposed_action")
+    recommendation = state.get("recommendation")
     messages = [
         SystemMessage(
-            "You are the documentation agent. Write a concise plain-text root "
-            "cause analysis (RCA) in Markdown for the incident below."
+            "You are the SRE documentation agent. Write a concise plain-text root "
+            "cause analysis (RCA) in Markdown for the incident below, with these "
+            "sections: Root cause; What was done; Outcome; Recommended remediation "
+            "(the human-actionable fix); and Prevention — concrete measures to stop "
+            "this class of incident from recurring (e.g. set resource "
+            "requests/limits, add readiness/liveness probes, pin/verify image tags, "
+            "add a PodDisruptionBudget or autoscaling, add monitoring/alerts, or a "
+            "CI check). Prevention is required, just as a real SRE would follow up."
         ),
         HumanMessage(
-            f"Incident {state['incident_id']} closed with status={status}.\n"
-            f"Hypothesis: {hypothesis.description if hypothesis else 'n/a'}\n"
-            f"Remediation: {proposed.action_type if proposed else 'none'}\n"
+            f"Incident {state['incident_id']} ended with status={status}.\n"
+            f"Hypothesis / root cause: {hypothesis.description if hypothesis else 'n/a'}\n"
+            f"Automated remediation attempted: {proposed.action_type if proposed else 'none'}\n"
+            f"Recommended remediation: {recommendation or 'n/a'}\n"
             f"Evidence items: {len(state.get('evidence', []))}"
         ),
     ]
@@ -67,6 +88,12 @@ async def rca_sink(state: IncidentState, deps: ReadOnlyNodeDeps) -> dict[str, An
     except Exception:  # noqa: BLE001 — the sink must never fail the incident
         log.exception("rca.generation_failed", incident_id=str(incident_id))
         rca_text = _PLACEHOLDER
+
+    # Always attach the agent's recommendation verbatim — the operator's takeaway
+    # must not depend on the RCA narrator remembering to include it (ADR 0012).
+    recommendation = state.get("recommendation")
+    if recommendation:
+        rca_text = f"{rca_text}\n\n## Recommended remediation\n{recommendation}\n"
 
     s3_key = f"rca/{deps.tenant_id}/{incident_id}.md"
     if deps.archiver is not None:

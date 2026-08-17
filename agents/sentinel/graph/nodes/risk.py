@@ -18,6 +18,7 @@ import json
 from typing import Any
 from uuid import UUID
 
+from langchain_core.language_models import BaseChatModel
 from langchain_core.messages import AnyMessage, HumanMessage, SystemMessage
 from langgraph.types import interrupt
 from pydantic import BaseModel, Field, ValidationError
@@ -27,6 +28,7 @@ from sentinel.db.repository import TenantScopedRepository
 from sentinel.events.catalog import EventType, build_event
 from sentinel.events.outbox import emit
 from sentinel.graph.checks import VerificationCheck
+from sentinel.graph.context import incident_focus
 from sentinel.graph.deps import ReadOnlyNodeDeps
 from sentinel.graph.state import (
     ApprovalDecision,
@@ -41,17 +43,24 @@ class RiskError(RuntimeError):
 
 
 class RiskAssessment(BaseModel):
-    """Structured output the risk LLM must produce."""
+    """Structured output the risk LLM must produce. The agent owns the incident
+    like an SRE: if the root cause is fixable with the available tools it sets
+    ``remediable`` and proposes the action; otherwise it sets ``remediable=False``
+    and the ``recommendation`` is the deliverable. ``recommendation`` is always
+    populated (ADR 0012)."""
 
     hypothesis: str
     confidence: float = Field(ge=0.0, le=1.0)
-    action_type: str
+    remediable: bool
+    recommendation: str
+    already_resolved: bool = False
+    action_type: str | None = None
     action_input: dict[str, Any] = Field(default_factory=dict)
-    reason: str
-    expected_impact: str
-    risk_score: float = Field(ge=0.0, le=1.0)
-    rollback_plan: str
-    verification: list[VerificationCheck]
+    reason: str = ""
+    expected_impact: str = ""
+    risk_score: float = Field(default=0.0, ge=0.0, le=1.0)
+    rollback_plan: str = ""
+    verification: list[VerificationCheck] = Field(default_factory=list)
 
 
 def _strip_fences(text: str) -> str:
@@ -74,43 +83,276 @@ def parse_risk_assessment(content: str) -> RiskAssessment:
         raise RiskError(f"risk assessment failed validation: {exc}") from exc
 
 
-def _system_prompt() -> str:
+#: How much of each evidence payload to show the model (keep the prompt bounded
+#: while still carrying the concrete resource names/statuses/logs it must use).
+_EVIDENCE_CHARS = 1500
+
+#: action_input keys that name a concrete resource we can check against evidence.
+#: Deliberately excludes ``resource`` (the full manifest passed to
+#: resources_create_or_update): a spec fix intentionally MODIFIES the manifest
+#: (e.g. a raised memory limit), so it will never appear verbatim in the evidence
+#: — blob-matching it would reject every legitimate patch. That action is guarded
+#: instead by tool grounding plus human approval (ADR 0012).
+_TARGET_KEYS = ("pod_name", "pod", "deployment", "name")
+
+#: The tools the pinned Kubernetes MCP server (ADR 0003) actually exposes. The
+#: risk agent must name its remediation and verification from these real tools —
+#: a weaker model otherwise invents kubectl-style names that no tool matches, so
+#: the automation node reports "no write tool named …" and every verification
+#: check fails (ADR 0012). ``_WRITE_TOOL_NAMES`` is the mutating subset (a real
+#: remediation, not a read masquerading as one); the risk node holds no write
+#: client, so the names are mirrored here rather than fetched.
+_WRITE_TOOL_NAMES: frozenset[str] = frozenset(
+    {
+        "pods_delete",
+        "pods_run",
+        "pods_exec",
+        "resources_create_or_update",
+        "resources_delete",
+        "resources_scale",
+    }
+)
+_READ_TOOL_NAMES: frozenset[str] = frozenset(
+    {
+        "events_list",
+        "namespaces_list",
+        "nodes_log",
+        "nodes_stats_summary",
+        "nodes_top",
+        "pods_get",
+        "pods_list",
+        "pods_list_in_namespace",
+        "pods_log",
+        "pods_top",
+        "projects_list",
+        "resources_get",
+        "resources_list",
+    }
+)
+
+
+#: A concise, accurate catalog of the write tools (ADR 0003 server), so the agent
+#: picks the operation a human SRE would use for the diagnosed root cause — not a
+#: reflexive pod delete. Args are the tools' real parameters.
+_WRITE_TOOL_CATALOG = (
+    "- pods_delete {name, namespace} — delete a pod so its controller recreates "
+    "it. Fixes a transiently stuck/hung pod. Does NOT fix a bad image, bad "
+    "config, or too-small resource limits: the replacement fails the same way.\n"
+    "- resources_scale {apiVersion, kind, name, namespace, scale} — change a "
+    "workload's replica count (e.g. scale a Deployment back up from 0).\n"
+    "- resources_create_or_update {resource} — Server-Side Apply a COMPLETE "
+    "manifest. This fixes SPEC problems and can CREATE a missing resource. Use it "
+    "to: raise a memory/cpu limit (OOMKilled), correct an image reference "
+    "(ImagePullBackOff), fix/add a probe, set an env var, RAISE a ResourceQuota, "
+    "create a missing ConfigMap, add an HorizontalPodAutoscaler or "
+    "PodDisruptionBudget, or fix a Service. For an existing resource take its "
+    "current manifest from the evidence's resources_get output and apply your "
+    'single change. Pass action_input {"resource": "<the full manifest as a YAML '
+    'or JSON STRING>"} — resource MUST be a string, not an object.\n'
+    "- resources_delete {apiVersion, kind, name, namespace} — delete a resource, "
+    "e.g. remove a NetworkPolicy that is wrongly blocking a service's traffic.\n"
+    "You have write access (in this namespace) to pods, deployments, "
+    "statefulsets, services, configmaps, secrets, persistentvolumeclaims, "
+    "resourcequotas, networkpolicies, ingresses, horizontalpodautoscalers, and "
+    "poddisruptionbudgets. You CANNOT change nodes or cluster-scoped resources — "
+    "recommend those. Never invent a value you do not have (a secret's contents, "
+    "the correct image tag) — recommend instead.\n"
+    "- pods_exec {command, container, name, namespace} / pods_run {image, name, "
+    "namespace, port} — run a command in a pod / start a debug pod."
+)
+
+
+def _system_prompt(focus: str) -> str:
+    read = ", ".join(sorted(_READ_TOOL_NAMES))
     return (
-        "You are the risk & approval agent. Given the collected evidence, "
-        "produce a JSON object with exactly these fields: "
-        '"hypothesis" (string), "confidence" (0..1), "action_type" (string, '
-        'e.g. "delete_pod"), "action_input" (object), "reason" (string), '
-        '"expected_impact" (string), "risk_score" (0..1), "rollback_plan" '
-        '(string), and "verification" (a list of checks). Each check is '
-        '{"tool": <read-only tool>, "args": {...}, "assertion": {"path": '
-        "<dotted path into the tool result>, <operator>: <value>}}, where "
-        "operator is one of equals, not_equals, contains, does_not_contain, "
-        "greater_than, less_than, exists. Return only the JSON object."
+        "You are a senior Kubernetes SRE taking full ownership of an incident.\n"
+        f"The incident concerns: {focus}.\n"
+        "Work in three steps.\n"
+        "1) DIAGNOSE the root cause from the evidence ONLY. Use resource names "
+        "that literally appear in the tool OUTPUTS — never invent or guess a "
+        "name. Identify the precise failure (CrashLoopBackOff from a bad command, "
+        "OOMKilled from too-small memory limits, ImagePullBackOff from a bad "
+        "image, unschedulable/Pending, a missing config/secret, a failing probe, "
+        "a scaled-to-zero workload, a transient hang, ...).\n"
+        "2) DECIDE how a human SRE would resolve THIS root cause, using the write "
+        "tools below. Choose the operation that actually fixes the cause — a pod "
+        "delete only helps a transient hang; OOMKilled needs a higher memory "
+        "limit (resources_create_or_update), a scaled-to-zero workload needs "
+        "resources_scale, and so on.\n"
+        f"Write tools available:\n{_WRITE_TOOL_CATALOG}\n"
+        "Set remediable=true ONLY if the root cause is fixable with these tools "
+        "using information present in the evidence (a limit you can read and "
+        "raise, a replica count, a transiently-stuck pod). Then propose the "
+        "SINGLE best next action (action_type from the tools above + action_input "
+        "with its real args) and verification. action_type MUST be exactly one of "
+        "the write tool names above.\n"
+        "Set remediable=false when the fix needs information or access you do NOT "
+        "have from the evidence — the correct image tag, an application code "
+        "change, more cluster capacity, or a secret's value. Do NOT guess a "
+        "destructive action. Set action_type to null, action_input {}, "
+        "verification [].\n"
+        "If the evidence shows the service is ALREADY healthy (its pods are "
+        "Running and Ready with no failure) — the alert was transient and the "
+        "incident is already resolved — set already_resolved=true and "
+        "remediable=false, and do NOT propose a destructive action on a healthy "
+        "pod. (Otherwise already_resolved=false.)\n"
+        '3) ALWAYS write "recommendation": a concise, concrete, human-actionable '
+        "description of what should be done to fully resolve the incident — the "
+        "recommended approach — whether or not you also propose an automated "
+        "action. If prior attempts are listed they FAILED; do not repeat them.\n"
+        f"Verification (when remediable): each check.tool MUST be one of: {read}. "
+        "Confirm THE SPECIFIC service recovered, not that the namespace has some "
+        'running pod: use "pods_list_in_namespace" with args {"namespace": '
+        '"<namespace>", "labelSelector": "app=<service short name>"} and assert '
+        '{"path": "<one word, no dots>", "contains": "Running"}. A still-failing '
+        "service (CrashLoopBackOff/ImagePullBackOff/OOMKilled) will not contain "
+        "'Running' and the check correctly fails. The tools return a plain-text "
+        "table, not JSON, so a single-word path matches the whole text.\n"
+        'Produce a JSON object with fields: "hypothesis"(string), '
+        '"confidence"(0..1), "remediable"(bool), "already_resolved"(bool), '
+        '"recommendation"(string), '
+        '"action_type"(string or null), "action_input"(object), "reason"(string), '
+        '"expected_impact"(string), "risk_score"(0..1), "rollback_plan"(string), '
+        '"verification"(list of {"tool":...,"args":{...},"assertion":{"path":<one '
+        'word>,"contains":<value>}}). Return only the JSON object.'
+    )
+
+
+async def _evidence_texts(deps: ReadOnlyNodeDeps, incident_id: UUID) -> tuple[str, str]:
+    """Returns ``(prompt_text, grounding_text)``. ``prompt_text`` is the full
+    evidence (tool inputs + outputs) the model reasons over. ``grounding_text``
+    is the tool **output** content only: grounding a proposed target against tool
+    *inputs* would let the alert's own service name — echoed into every tool call
+    the investigation makes — pass as if it were an observed resource, which is
+    how a nonexistent 'ghostservice' slipped past the guard. We ground only
+    against what the cluster actually returned. The graph state carries only
+    pointers; the bodies are loaded from the DB here."""
+    async with deps.session_factory() as session:
+        repo = TenantScopedRepository(session, deps.tenant_id)
+        rows = await repo.list_evidence(incident_id)
+    if not rows:
+        return "(no evidence was collected)", ""
+    prompt_blocks: list[str] = []
+    ground_blocks: list[str] = []
+    for row in rows:
+        body = json.dumps(row.payload, default=str)
+        prompt_blocks.append(f"### {row.tool_name}\n{body[:_EVIDENCE_CHARS]}")
+        output = row.payload.get("output") if isinstance(row.payload, dict) else None
+        if output is not None:
+            ground_blocks.append(json.dumps(output, default=str))
+    return "\n\n".join(prompt_blocks), "\n\n".join(ground_blocks)
+
+
+def grounding_error(assessment: RiskAssessment, evidence_text: str) -> str | None:
+    """Reject a proposal whose named target never appears in the evidence — the
+    guard against hallucinated remediation targets. Returns an error string to
+    re-prompt with, or None when the proposal is grounded."""
+    for key in _TARGET_KEYS:
+        value = assessment.action_input.get(key)
+        if isinstance(value, str) and value and value not in evidence_text:
+            return f"action_input.{key}={value!r} does not appear anywhere in the evidence"
+    return None
+
+
+def tool_grounding_error(assessment: RiskAssessment) -> str | None:
+    """Reject a proposal that names a tool the cluster does not expose — the
+    guard against invented ``action_type`` / verification tool names (ADR 0012).
+    Only applies when the agent proposes an action (``remediable``); a
+    recommend-only assessment names no tools. Returns an error string to re-prompt
+    with, or None when every named tool is real."""
+    if not assessment.remediable:
+        return None
+    if not assessment.action_type:
+        return (
+            "remediable is true but action_type is missing; give a real write tool "
+            "name, or set remediable=false with a recommendation"
+        )
+    if assessment.action_type not in _WRITE_TOOL_NAMES:
+        return (
+            f"action_type {assessment.action_type!r} is not a real remediation tool; "
+            f"choose exactly one of {sorted(_WRITE_TOOL_NAMES)}"
+        )
+    for check in assessment.verification:
+        if check.tool not in _READ_TOOL_NAMES:
+            return (
+                f"verification tool {check.tool!r} does not exist; choose exactly one "
+                f"of {sorted(_READ_TOOL_NAMES)}"
+            )
+    return None
+
+
+async def assess_risk(
+    chat_model: BaseChatModel,
+    focus: str,
+    evidence_text: str,
+    grounding_text: str | None = None,
+    attempts_note: str = "",
+) -> RiskAssessment:
+    """The risk reasoning in isolation: diagnose, then either propose a grounded
+    remediation or recommend a human fix, re-prompting if the output is
+    unparseable, targets a resource not present in the evidence, or names a tool
+    the cluster does not expose. ``grounding_text`` is what the target is checked
+    against (tool outputs only); it defaults to ``evidence_text`` for the eval.
+    ``attempts_note`` lists prior failed remediations so the loop tries something
+    new. Decoupled from the DB so the eval harness can drive it (ADR 0012)."""
+    ground = grounding_text if grounding_text is not None else evidence_text
+    human = f"Evidence:\n{evidence_text}\n\n"
+    if attempts_note:
+        human += f"{attempts_note}\n\n"
+    human += "Diagnose the root cause, then either propose a grounded remediation or recommend a human fix."
+    messages: list[AnyMessage] = [
+        SystemMessage(_system_prompt(focus)),
+        HumanMessage(human),
+    ]
+    last_error: str | None = None
+    for _attempt in range(3):
+        response = await chat_model.ainvoke(messages)
+        content = response.content if isinstance(response.content, str) else str(response.content)
+        try:
+            assessment = parse_risk_assessment(content)
+        except RiskError as exc:
+            last_error = str(exc)
+        else:
+            last_error = grounding_error(assessment, ground) or tool_grounding_error(assessment)
+            if last_error is None:
+                return assessment
+        messages = [
+            *messages,
+            response,
+            HumanMessage(
+                f"Rejected: {last_error}. Return a corrected JSON object that fixes "
+                "exactly this problem — target only a resource present in the "
+                "evidence above, and name only real tools."
+            ),
+        ]
+    raise RiskError(f"risk assessment not grounded after retries: {last_error}")
+
+
+async def _prior_attempts_note(deps: ReadOnlyNodeDeps, incident_id: UUID) -> str:
+    """Summarise remediations already tried on this incident so the loop proposes
+    something new rather than repeating a failed action (ADR 0012)."""
+    async with deps.session_factory() as session:
+        repo = TenantScopedRepository(session, deps.tenant_id)
+        rows = await repo.list_remediations(incident_id)
+    if not rows:
+        return ""
+    lines = [
+        f"- {r.action_type} {json.dumps(r.action_input, default=str)} -> {r.status}" for r in rows
+    ]
+    return (
+        "Prior remediation attempts on this incident (they did NOT resolve it — "
+        "propose a DIFFERENT action, or set remediable=false with a recommendation):\n"
+        + "\n".join(lines)
     )
 
 
 async def _assess(deps: ReadOnlyNodeDeps, state: IncidentState) -> RiskAssessment:
-    """Prompt for the assessment, re-prompting once on a validation error —
-    same pattern as the planner's ≤3-step rule (design §4.4)."""
-    evidence_summary = "\n".join(f"- {e.tool_name} ({e.source})" for e in state.get("evidence", []))
-    messages: list[AnyMessage] = [
-        SystemMessage(_system_prompt()),
-        HumanMessage(f"Evidence gathered:\n{evidence_summary}\nAssess and propose a remediation."),
-    ]
-    last_error: RiskError | None = None
-    for _attempt in range(2):
-        response = await deps.chat_model.ainvoke(messages)
-        content = response.content if isinstance(response.content, str) else str(response.content)
-        try:
-            return parse_risk_assessment(content)
-        except RiskError as exc:
-            last_error = exc
-            messages = [
-                *messages,
-                response,
-                HumanMessage(f"That assessment was invalid: {exc}. Return corrected JSON."),
-            ]
-    raise RiskError(f"risk assessment failed after retry: {last_error}")
+    """Load the real evidence for the incident, then run the risk reasoning.
+    Grounding checks the proposed target against tool outputs only (ADR 0012)."""
+    focus = incident_focus(state["trigger"])
+    prompt_text, grounding_text = await _evidence_texts(deps, state["incident_id"])
+    attempts_note = await _prior_attempts_note(deps, state["incident_id"])
+    return await assess_risk(deps.chat_model, focus, prompt_text, grounding_text, attempts_note)
 
 
 def _interrupt_payload(approval: Approval) -> dict[str, str]:
@@ -124,14 +366,16 @@ def _interrupt_payload(approval: Approval) -> dict[str, str]:
 async def risk(state: IncidentState, deps: ReadOnlyNodeDeps) -> dict[str, Any]:
     incident_id = state["incident_id"]
     correlation_id = state["correlation_id"]
+    recommendation: str | None = None
 
     async with deps.session_factory() as session, session.begin():
         repo = TenantScopedRepository(session, deps.tenant_id)
         existing = await repo.pending_approval(incident_id)
 
         if existing is None:
-            # First execution: assess, write the hypothesis + pending approval,
-            # and announce the request — all before we pause.
+            # First execution: assess, write the hypothesis, then either request
+            # approval for an action or — if not remediable — escalate straight to
+            # the sink with the recommendation (no action to approve).
             assessment = await _assess(deps, state)
             supporting = [e.evidence_id for e in state.get("evidence", [])]
             hypothesis_row = await repo.add_hypothesis(
@@ -157,11 +401,30 @@ async def risk(state: IncidentState, deps: ReadOnlyNodeDeps) -> dict[str, Any]:
                 ),
                 deps.registry,
             )
+            recommendation = assessment.recommendation
+
+            if not assessment.remediable:
+                # No action to approve. Either the service is already healthy (a
+                # transient alarm → resolve/close) or the fix needs a human
+                # (escalate with the recommendation). No approval, no interrupt.
+                return {
+                    "hypothesis": Hypothesis(
+                        hypothesis_id=hypothesis_row.id,
+                        description=assessment.hypothesis,
+                        confidence=assessment.confidence,
+                    ),
+                    "recommendation": recommendation,
+                    "resolved": assessment.already_resolved,
+                    "proposed_action": None,
+                    "approval": None,
+                }
+
             approval = await repo.add_approval(
                 incident_id=incident_id,
                 proposed_action={
                     "action_type": assessment.action_type,
                     "action_input": assessment.action_input,
+                    "recommendation": recommendation,
                 },
                 reason=assessment.reason,
                 expected_impact=assessment.expected_impact,
@@ -188,6 +451,9 @@ async def risk(state: IncidentState, deps: ReadOnlyNodeDeps) -> dict[str, Any]:
             )
         else:
             approval = existing
+            # Resume pass: recover the recommendation stored with the action.
+            stored = existing.proposed_action if isinstance(existing.proposed_action, dict) else {}
+            recommendation = stored.get("recommendation")
 
         payload = _interrupt_payload(approval)
         approval_id: UUID = approval.id
@@ -245,6 +511,7 @@ async def risk(state: IncidentState, deps: ReadOnlyNodeDeps) -> dict[str, Any]:
     return {
         "hypothesis": hypothesis,
         "proposed_action": proposed_action,
+        "recommendation": recommendation,
         "approval": ApprovalDecision(
             approval_id=approval_id,
             decision="approved" if verdict == "approved" else "rejected",

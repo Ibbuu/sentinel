@@ -20,15 +20,22 @@ generates the RCA, and builds operational memory over time.
 
 ## Current phase
 
-**Phase 0 — Foundations.** Complete: EKS Terraform, Chaos Mesh scenario,
-namespaces + Pod Security Admission, default-deny NetworkPolicies, both
-Phase 0 Python exercises (raw tool-calling and first LangGraph agent) with
-full tests and CI.
+**Phase 1 — Walking skeleton: core done and proven live, then advanced.**
+The full Supervisor → Planner → Kubernetes → Risk & Approval → Automation →
+Verification → RCA chain runs live on real EKS via the Kubernetes MCP servers,
+with the event catalog in Postgres and human approval interrupt/resume. During
+live fault testing the remediation was advanced well past the skeleton
+(ADRs 0011–0013): the risk node **diagnoses and applies the appropriate fix or
+recommends a human one**, a **capped 3-attempt loop**, `escalated`/`resolved`
+outcomes, honest verification, resilience. Running provider is **OpenAI**
+(ADR 0010, accepted) and write RBAC is **SRE-scoped** (ADR 0013, accepted).
 
-**Next: Phase 1 — walking skeleton.** Replace the mocked cluster tools in
-`agents/phase0_*` with real Kubernetes MCP server calls, add the
-Supervisor → Planner → Kubernetes → Risk & Approval → Automation →
-Verification chain, wire the incident event catalog into Postgres.
+**Two §9 acceptance items remain** to close Phase 1 to the letter: a live
+Alertmanager rule firing into the webhook, and a live Slack approval
+notification (both currently synthetic/unexercised). **Deferred to their
+phases:** operational memory (Phase 4 — Memory agent + Postgres MCP + pgvector
+RAG; the interim table was removed), Monitoring/Logging for application-runtime
+failures (Phase 2). See `docs/phase-1/design.md` (updated to match the build).
 
 ## Repo layout
 
@@ -77,9 +84,10 @@ consciously via an ADR.
 
 - **Orchestration: LangGraph.** One state graph is the source of truth for
   control flow. No layering the OpenAI Agents SDK on top. (ADR 0001.)
-- **Model: Claude via `langchain-anthropic`.** Provider-swappable through
-  the langchain interface — no direct `anthropic` imports outside the raw
-  Phase 0 exercise. (ADR 0001.)
+- **Model: config-selectable LLM provider** (Anthropic or OpenAI) via
+  `SENTINEL_LLM_PROVIDER`, constructed in `sentinel/llm.py`. Nodes depend only
+  on a generic `BaseChatModel`; provider SDKs are imported only in that factory
+  — nowhere else outside the raw Phase 0 exercise. (ADR 0001, ADR 0010.)
 - **MCP-first integrations.** Every external system (Kubernetes, GitHub,
   Postgres, Grafana stack, Terraform, AWS, Slack) is accessed through an
   MCP server, not a hand-rolled SDK wrapper. Hand-rolled integration is

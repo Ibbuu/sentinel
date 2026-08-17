@@ -57,6 +57,12 @@ variable "db_backup_retention_period" {
   default     = 7
 }
 
+variable "db_secret_recovery_window_days" {
+  description = "Recovery window (days) for the RDS connection secret on destroy. Production default 7; set 0 for a throwaway demo so the fixed secret name is immediately reusable on the next apply (Secrets Manager otherwise schedules it for deletion and blocks re-create)."
+  type        = number
+  default     = 7
+}
+
 resource "aws_db_subnet_group" "sentinel" {
   name       = "${var.cluster_name}-rds"
   subnet_ids = module.vpc.private_subnets
@@ -113,9 +119,10 @@ resource "aws_db_instance" "sentinel" {
 # AWS-managed master_user_secret (rotated automatically). The operator builds
 # SENTINEL_DATABASE_URL from this secret + the password from that one (ADR 0009).
 resource "aws_secretsmanager_secret" "rds" {
-  name        = "${var.cluster_name}/rds/connection"
-  description = "Sentinel RDS Postgres connection metadata (host/port/db/user). Password is in the AWS-managed master_user_secret."
-  kms_key_id  = module.eks.kms_key_arn
+  name                    = "${var.cluster_name}/rds/connection"
+  description             = "Sentinel RDS Postgres connection metadata (host/port/db/user). Password is in the AWS-managed master_user_secret."
+  kms_key_id              = module.eks.kms_key_arn
+  recovery_window_in_days = var.db_secret_recovery_window_days
 }
 
 resource "aws_secretsmanager_secret_version" "rds" {

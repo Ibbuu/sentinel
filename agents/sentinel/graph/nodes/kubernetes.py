@@ -23,6 +23,7 @@ from langgraph.prebuilt import ToolNode, create_react_agent
 from sentinel.db.repository import TenantScopedRepository
 from sentinel.events.catalog import EventType, build_event
 from sentinel.events.outbox import emit
+from sentinel.graph.context import incident_focus, incident_namespace
 from sentinel.graph.deps import ReadOnlyNodeDeps
 from sentinel.graph.state import EvidenceRef, IncidentState
 
@@ -103,11 +104,43 @@ def _brief(state: IncidentState) -> str:
     steps = plan.steps if plan is not None else []
     trigger = state["trigger"]
     lines = "\n".join(f"- {step}" for step in steps)
+    namespace = incident_namespace(trigger)
+    scope = (
+        f"Scope every tool call to namespace '{namespace}' and the resource named "
+        "in the incident — do not survey other namespaces.\n"
+        if namespace
+        else ""
+    )
     return (
-        f"Investigate this incident. Trigger: {trigger.kind} — {trigger.payload}.\n"
+        f"Investigate this incident as an SRE — gather everything needed to "
+        f"determine the ROOT CAUSE and to fix it. It concerns: {incident_focus(trigger)}.\n"
+        f"{scope}"
         f"Investigation plan:\n{lines}\n"
-        "Use the available read-only tools to gather evidence, then summarize "
-        "the likely root cause."
+        "Work methodically:\n"
+        "1. Call pods_list_in_namespace to find the exact failing pod's FULL name "
+        "(the incident names a service by its short name, but the pod has a "
+        "generated suffix, e.g. 'cartservice-788d5d6d5d-6hdhc'). Refer to pods "
+        "only by their full name.\n"
+        "2. Inspect that pod thoroughly: pods_get (its full spec AND status — the "
+        "waiting/terminated reason such as CrashLoopBackOff/OOMKilled/"
+        "ImagePullBackOff, exit code, restart count, and the container resource "
+        "requests/limits), events_list (scheduling, image-pull, OOM, probe "
+        "events), and pods_log (the current and, if it has restarted, the "
+        "previous container's logs).\n"
+        "3. Fetch the OWNING workload's manifest so a spec-level fix is possible: "
+        'resources_get {"apiVersion": "apps/v1", "kind": "Deployment", "name": '
+        '"<service short name>", "namespace": "<namespace>"}. The remediation may '
+        "need to patch this (raise a memory/cpu limit, correct an image, fix a "
+        "probe), so its current spec must be in the evidence.\n"
+        "4. If the pod is Running but its LOGS show errors reaching another "
+        "service (connection refused/timeout to a dependency), the ROOT CAUSE may "
+        "be that OTHER service — investigate it too (list its pods, get its "
+        "deployment) and identify what is actually broken. If events mention "
+        "quota, scheduling, or a NetworkPolicy, list those resources "
+        "(resources_list for resourcequotas / networkpolicies) to find the real "
+        "cause. Do not stop at the symptom.\n"
+        "Then summarize the precise root cause, naming the exact resource "
+        "(pod/deployment/service/etc.) and namespace that must change."
     )
 
 

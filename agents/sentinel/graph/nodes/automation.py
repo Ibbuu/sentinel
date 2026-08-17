@@ -10,6 +10,7 @@ and emits ``RemediationExecuted``. Reached only when the graph resumed with
 RCA sink.
 """
 
+import json
 from typing import Any
 
 from sentinel.db.repository import TenantScopedRepository
@@ -34,8 +35,15 @@ async def automation(state: IncidentState, deps: WriteNodeDeps) -> dict[str, Any
         status = "failed"
         output = {"error": f"no write tool named {proposed.action_type!r}"}
     else:
+        action_input = dict(proposed.action_input)
+        # resources_create_or_update wants the manifest as a YAML/JSON *string*;
+        # the agent sometimes emits it as a JSON object. JSON is valid YAML, so
+        # serialize it rather than fail the apply (ADR 0012).
+        manifest = action_input.get("resource")
+        if isinstance(manifest, dict | list):
+            action_input["resource"] = json.dumps(manifest)
         try:
-            result = await tool.ainvoke(proposed.action_input)
+            result = await tool.ainvoke(action_input)
             output = {"result": str(getattr(result, "content", result))}
         except Exception as exc:  # noqa: BLE001 — a failed remediation is a recorded outcome
             status = "failed"
@@ -71,4 +79,9 @@ async def automation(state: IncidentState, deps: WriteNodeDeps) -> dict[str, Any
             deps.registry,
         )
 
-    return {"remediation_result": RemediationResult(remediation_id=remediation_id, status=status)}
+    return {
+        "remediation_result": RemediationResult(remediation_id=remediation_id, status=status),
+        # Count executed remediations so the graph can cap its attempts before
+        # escalating to a human (ADR 0012).
+        "remediation_attempts": state.get("remediation_attempts", 0) + 1,
+    }

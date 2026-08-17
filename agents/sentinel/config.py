@@ -12,6 +12,7 @@ here, so there is nothing to remove or re-add.
 """
 
 from functools import lru_cache
+from typing import Literal
 from uuid import UUID
 
 from pydantic import AliasChoices, Field
@@ -24,8 +25,11 @@ class Settings(BaseSettings):
     """Process configuration, populated from the environment.
 
     Required (no default — the process refuses to start without them):
-    ``database_url``, ``s3_bucket``, ``anthropic_api_key``. Everything else
-    has a sensible default so local and test runs stay low-ceremony.
+    ``database_url``, ``s3_bucket``. The selected LLM provider's API key is
+    required too, but validated at model construction (``build_chat_model``)
+    rather than here, so switching providers doesn't demand the other's key.
+    Everything else has a sensible default so local and test runs stay
+    low-ceremony.
     """
 
     model_config = SettingsConfigDict(
@@ -79,11 +83,23 @@ class Settings(BaseSettings):
     k8s_mcp_readonly_url: str = "http://k8s-mcp-readonly.sentinel-system.svc.cluster.local:8080"
     k8s_mcp_write_url: str = "http://k8s-mcp-write.sentinel-system.svc.cluster.local:8080"
 
-    # --- Model --------------------------------------------------------------
-    anthropic_api_key: str = Field(
+    # --- Model (ADR 0001, ADR 0010) -----------------------------------------
+    # The graph nodes are provider-agnostic (they take a BaseChatModel);
+    # ``build_chat_model`` constructs the concrete model for ``llm_provider``.
+    # Only the selected provider's API key is needed — it's validated there.
+    llm_provider: Literal["anthropic", "openai"] = "anthropic"
+
+    anthropic_api_key: str | None = Field(
+        default=None,
         validation_alias=AliasChoices("ANTHROPIC_API_KEY", "SENTINEL_ANTHROPIC_API_KEY"),
     )
     anthropic_model: str = "claude-sonnet-4-5"
+
+    openai_api_key: str | None = Field(
+        default=None,
+        validation_alias=AliasChoices("OPENAI_API_KEY", "SENTINEL_OPENAI_API_KEY"),
+    )
+    openai_model: str = "gpt-4o"
 
     # --- Logging ------------------------------------------------------------
     log_level: str = "INFO"

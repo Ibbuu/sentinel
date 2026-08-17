@@ -42,6 +42,9 @@ class Hypothesis(BaseModel):
 class ProposedAction(BaseModel):
     action_type: str
     action_input: dict[str, Any] = Field(default_factory=dict)
+    # The human-actionable recommendation carried alongside the action so it
+    # survives the interrupt/resume (recovered from the approval row on resume).
+    recommendation: str | None = None
 
 
 class ApprovalDecision(BaseModel):
@@ -83,6 +86,17 @@ class IncidentState(TypedDict):
     remediation_result: RemediationResult | None
     verification_result: VerificationResult | None
 
+    # The risk agent's human-actionable recommended approach — always set once
+    # risk has run, whether or not it also proposes an automated action (ADR 0012).
+    recommendation: str | None
+    # How many remediation attempts have been executed. The graph loops
+    # risk→automation→verification up to a cap, then escalates (ADR 0012).
+    remediation_attempts: int
+    # The agent found the service already healthy (a transient/false alarm) — the
+    # incident is resolved with no action, so the sink closes rather than
+    # escalates (ADR 0012).
+    resolved: bool
+
     # LLM message history.
     messages: Annotated[list[AnyMessage], add_messages]
 
@@ -109,5 +123,8 @@ def new_incident_state(
         approval=None,
         remediation_result=None,
         verification_result=None,
+        recommendation=None,
+        remediation_attempts=0,
+        resolved=False,
         messages=[],
     )

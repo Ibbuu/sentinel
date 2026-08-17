@@ -58,13 +58,30 @@ def build_investigation_graph(
     return graph.compile()
 
 
+#: How many remediation attempts the agent may make before it must escalate the
+#: incident to a human with its recommendation (ADR 0012).
+_MAX_REMEDIATION_ATTEMPTS = 3
+
+
 def route_after_risk(state: IncidentState) -> str:
-    """Approved → execute the remediation; rejected → straight to the RCA
-    sink (design §3.2 rejection path)."""
+    """Approved → execute the remediation; rejected OR recommend-only (no
+    approval was created) → straight to the RCA sink (design §3.2)."""
     approval: ApprovalDecision | None = state.get("approval")
     if approval is not None and approval.decision == "approved":
         return "automation"
     return "rca_sink"
+
+
+def route_after_verification(state: IncidentState) -> str:
+    """Recovery confirmed → finish. Otherwise loop back to re-investigate and let
+    the risk agent try a different remediation — until the attempt cap, then
+    escalate at the sink (ADR 0012)."""
+    verification = state.get("verification_result")
+    if verification is not None and verification.outcome == "succeeded":
+        return "done"
+    if state.get("remediation_attempts", 0) >= _MAX_REMEDIATION_ATTEMPTS:
+        return "done"
+    return "retry"
 
 
 def build_incident_graph(
@@ -93,7 +110,11 @@ def build_incident_graph(
         "risk", route_after_risk, {"automation": "automation", "rca_sink": "rca_sink"}
     )
     graph.add_edge("automation", "verification")
-    graph.add_edge("verification", "rca_sink")
+    # verification loops back to re-investigate (kubernetes) for another
+    # remediation attempt, or finishes at the RCA sink (ADR 0012).
+    graph.add_conditional_edges(
+        "verification", route_after_verification, {"retry": "kubernetes", "done": "rca_sink"}
+    )
     graph.add_edge("rca_sink", END)
 
     return graph.compile(checkpointer=checkpointer)

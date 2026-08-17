@@ -11,8 +11,16 @@ teardown at the end. Estimated cost for a ~3–4h run: a few dollars (see
 
 - Tools: `terraform` (>=1.9), `kubectl`, `helm`, `aws` CLI (configured —
   `aws sts get-caller-identity` works), `jq`, and the Python env from `agents/`.
-- `ANTHROPIC_API_KEY` exported (real key — the graph makes real calls).
+- The selected LLM provider's key in `agents/.env` (ADR 0010): `OPENAI_API_KEY`
+  with `SENTINEL_LLM_PROVIDER=openai` (the accepted default), or
+  `ANTHROPIC_API_KEY`. The graph makes real, paid calls.
 - Your public IP: `curl -s https://checkip.amazonaws.com`.
+
+> **Note:** the `-m e2e` acceptance suite (`tests/e2e/test_acceptance.py`) now
+> induces **real** faults via `kubectl` and asserts the intelligent outcomes
+> (OOM→closed, ImagePull→escalated, healthy→resolved, reject→failed_awaiting_human,
+> manual, dedup) — not the old "delete a pod" flow. A live Alertmanager rule and
+> a live Slack notification remain the two open §9 items.
 
 ## 1. Provision AWS (Terraform)
 

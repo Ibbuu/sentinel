@@ -1,6 +1,7 @@
 anthropic==0.120.2
 langgraph==1.2.10
 langchain-anthropic==1.5.3
+langchain-openai==1.4.2
 langsmith==0.10.14
 
 # Phase 1 data layer (chunk 1). One driver — psycopg v3 — shared by the

@@ -23,12 +23,13 @@ from uuid import UUID
 from langchain_core.runnables import RunnableConfig
 from langgraph.graph.state import CompiledStateGraph
 from langgraph.types import Command
-from pydantic import SecretStr
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from sentinel.config import Settings
 from sentinel.db.repository import TenantScopedRepository
 from sentinel.egress.slack import EVENT_TYPES, SUBSCRIBER_NAME, SlackEgressAdapter
+from sentinel.events.catalog import EventType, build_event
+from sentinel.events.outbox import emit
 from sentinel.events.registry import SubscriberRegistry
 from sentinel.graph.state import IncidentState
 from sentinel.ingesters.alertmanager import AlertmanagerIngester
@@ -36,6 +37,10 @@ from sentinel.ingesters.manual import ManualIngester
 from sentinel.ingesters.service import IngestResult, IngestService
 
 log = logging.getLogger(__name__)
+
+#: Statuses from which an incident never moves again — a failed background run
+#: must not overwrite one of these.
+_TERMINAL_STATUSES = frozenset({"closed", "failed", "failed_awaiting_human", "rejected"})
 
 
 class ApprovalNotFound(Exception):
@@ -58,6 +63,7 @@ class IncidentRuntime:
     ) -> None:
         self._graph = graph
         self._session_factory = session_factory
+        self._registry = registry
         self._tenant_id = tenant_id
         self._alertmanager = AlertmanagerIngester(identity_labels)
         self._manual = ManualIngester()
@@ -78,21 +84,58 @@ class IncidentRuntime:
         return self._tenant_id
 
     def _thread_config(self, incident_id: UUID) -> RunnableConfig:
-        return {"configurable": {"thread_id": f"{self._tenant_id}:{incident_id}"}}
+        # A generous recursion limit: the remediation loop (up to 3 attempts, each
+        # re-investigating) visits many nodes, well past LangGraph's default 25.
+        return {
+            "configurable": {"thread_id": f"{self._tenant_id}:{incident_id}"},
+            "recursion_limit": 60,
+        }
 
-    def _spawn(self, coro: Any) -> None:
-        task: asyncio.Task[None] = asyncio.create_task(self._guard(coro))
+    def _spawn(self, incident_id: UUID, coro: Any) -> None:
+        task: asyncio.Task[None] = asyncio.create_task(self._guard(incident_id, coro))
         self._tasks.add(task)
         task.add_done_callback(self._tasks.discard)
 
-    async def _guard(self, coro: Any) -> None:
+    async def _guard(self, incident_id: UUID, coro: Any) -> None:
         try:
             await coro
         except Exception:  # noqa: BLE001 — a background run must not crash the loop
             log.exception("graph.run_failed")
+            # A node raised (MCP outage, exhausted LLM retries, a bug). Without
+            # this the incident would sit at 'open' forever, invisible to the
+            # operator. Drive it to a terminal 'failed' state instead — unless it
+            # is legitimately paused awaiting a human (a pending approval), which
+            # the resume flow still owns.
+            await self._mark_failed(incident_id)
+
+    async def _mark_failed(self, incident_id: UUID) -> None:
+        try:
+            async with self._session_factory() as session, session.begin():
+                repo = TenantScopedRepository(session, self._tenant_id)
+                incident = await repo.get_incident(incident_id)
+                if incident is None or incident.status in _TERMINAL_STATUSES:
+                    return
+                if await repo.pending_approval(incident_id) is not None:
+                    return  # awaiting a human — resumeable, not failed
+                await emit(
+                    session,
+                    build_event(
+                        EventType.INCIDENT_CLOSED,
+                        tenant_id=self._tenant_id,
+                        correlation_id=incident.correlation_id,
+                        aggregate_type="incident",
+                        aggregate_id=incident_id,
+                        payload={"incident_id": str(incident_id), "status": "failed"},
+                        actor="runtime",
+                    ),
+                    self._registry,
+                )
+                await repo.close_incident(incident_id, status="failed")
+        except Exception:  # noqa: BLE001 — best-effort; never mask the original error
+            log.exception("graph.mark_failed_failed")
 
     async def _start_run(self, incident_id: UUID, state: IncidentState) -> None:
-        self._spawn(self._graph.ainvoke(state, self._thread_config(incident_id)))
+        self._spawn(incident_id, self._graph.ainvoke(state, self._thread_config(incident_id)))
 
     async def ingest_alertmanager(self, alerts: list[dict[str, Any]]) -> list[IngestResult]:
         """Ingest each firing alert in a webhook; skip resolved ones."""
@@ -122,10 +165,11 @@ class IncidentRuntime:
             incident_id = approval.incident_id
 
         self._spawn(
+            incident_id,
             self._graph.ainvoke(
                 Command(resume={"decision": decision, "decided_by": decided_by, "notes": notes}),
                 self._thread_config(incident_id),
-            )
+            ),
         )
         return incident_id
 
@@ -160,7 +204,6 @@ async def build_runtime(settings: Settings) -> AsyncIterator[IncidentRuntime]:
     """Production runtime: real model + MCP clients + AsyncPostgresSaver, the
     outbox relay loop, and the startup resume-scan. Used by ``api.main``; the
     integration tests build :class:`IncidentRuntime` directly with fakes."""
-    from langchain_anthropic import ChatAnthropic
     from langgraph.checkpoint.postgres.aio import AsyncPostgresSaver
 
     from sentinel.api.startup import resume_scan
@@ -169,6 +212,7 @@ async def build_runtime(settings: Settings) -> AsyncIterator[IncidentRuntime]:
     from sentinel.events.retention import S3Archiver
     from sentinel.graph.builder import build_incident_graph
     from sentinel.graph.deps import WriteNodeDeps
+    from sentinel.llm import build_chat_model
     from sentinel.mcp.kubernetes import KubernetesMCPClient
 
     engine = create_engine(settings.database_url)
@@ -184,16 +228,10 @@ async def build_runtime(settings: Settings) -> AsyncIterator[IncidentRuntime]:
             session_factory=session_factory,
             registry=registry,
             tenant_id=settings.default_tenant_id,
-            # Pass the key from settings explicitly — pydantic-settings loads
-            # it (from env or .env) into the Settings object, but does NOT put
-            # it in os.environ, so ChatAnthropic can't pick it up on its own.
-            chat_model=ChatAnthropic(
-                model_name=settings.anthropic_model,
-                api_key=SecretStr(settings.anthropic_api_key),
-                max_tokens_to_sample=1024,
-                timeout=60.0,
-                stop=None,
-            ),
+            # The provider (anthropic | openai) is chosen by settings.llm_provider;
+            # build_chat_model constructs it and passes the key from settings
+            # explicitly (pydantic loads .env into Settings, not os.environ).
+            chat_model=build_chat_model(settings),
             k8s_readonly=KubernetesMCPClient(
                 settings.k8s_mcp_readonly_url, name="k8s-mcp-readonly"
             ),
@@ -209,7 +247,7 @@ async def build_runtime(settings: Settings) -> AsyncIterator[IncidentRuntime]:
             identity_labels=settings.alert_identity_labels,
         )
         relay_task = asyncio.create_task(run_relay(session_factory, registry, stop=stop))
-        await resume_scan(session_factory, settings.default_tenant_id)
+        await resume_scan(session_factory, settings.default_tenant_id, registry)
         try:
             yield runtime
         finally:
