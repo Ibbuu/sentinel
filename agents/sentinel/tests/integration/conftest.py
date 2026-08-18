@@ -7,6 +7,7 @@ these modules in a unit-only run (where testcontainers isn't installed)
 does not fail.
 """
 
+import os
 from collections.abc import AsyncIterator, Callable, Iterator, Sequence
 from pathlib import Path
 from uuid import UUID, uuid4
@@ -83,6 +84,14 @@ def alembic_config(url: str) -> Config:
 
 @pytest.fixture(scope="session")
 def postgres_url() -> Iterator[str]:
+    # Point the integration tier at an existing Postgres via SENTINEL_TEST_PG_URL
+    # (a `postgresql+psycopg://…` URL) when Docker is unavailable — e.g. a
+    # throwaway RDS through a port-forward. Otherwise spin up a disposable
+    # container (the CI default).
+    external = os.environ.get("SENTINEL_TEST_PG_URL")
+    if external:
+        yield external
+        return
     from testcontainers.postgres import PostgresContainer
 
     # driver="psycopg" -> postgresql+psycopg:// (the v3 driver this project
@@ -180,3 +189,11 @@ def make_k8s_client() -> Callable[[Sequence[BaseTool]], FakeK8sClient]:
 @pytest.fixture
 def fake_archiver() -> FakeArchiver:
     return FakeArchiver()
+
+
+@pytest.fixture(autouse=True)
+def _fast_verification_polls(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The verification node polls with real sleeps to confirm recovery is
+    *stable* (ADR 0012); zero the interval so the integration graph runs fast.
+    The polling logic (consecutive passes) is unchanged."""
+    monkeypatch.setattr("sentinel.graph.nodes.verification._VERIFY_INTERVAL_SECONDS", 0)

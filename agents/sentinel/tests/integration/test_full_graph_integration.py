@@ -32,50 +32,62 @@ from sentinel.tenancy import DEFAULT_TENANT_ID
 
 pytestmark = pytest.mark.integration
 
+# The risk assessment in the current contract (ADRs 0011–0013): remediable +
+# recommendation, a real write-tool action_type, and a verification check that
+# names a real read tool with a single-word `contains` assertion.
 _RISK = {
     "hypothesis": "cartservice was OOMKilled",
     "confidence": 0.8,
-    "action_type": "delete_pod",
-    "action_input": {"pod_name": "cart"},
+    "remediable": True,
+    "recommendation": "Raise the cartservice memory limit if it recurs.",
+    "action_type": "pods_delete",
+    "action_input": {"name": "cart", "namespace": "default"},
     "reason": "the pod is crashlooping after an OOM",
     "expected_impact": "the Deployment recreates the pod",
     "risk_score": 0.5,
     "rollback_plan": "no rollback needed for a pod delete",
     "verification": [
         {
-            "tool": "get_pod_status",
-            "args": {"pod_name": "cart"},
-            "assertion": {"path": "status.phase", "equals": "Running"},
+            "tool": "pods_list_in_namespace",
+            "args": {"namespace": "default", "labelSelector": "app=cart"},
+            "assertion": {"path": "pods", "contains": "Running"},
         }
     ],
 }
 
 
 def _readonly_tool(phase: str) -> BaseTool:
+    # Named for a real read tool so the grounding guards accept it; the output is
+    # the plain-text table shape the real MCP server returns (it must contain the
+    # target name for grounding, and "Running"/not for verification).
     @tool
-    def get_pod_status(pod_name: str) -> str:
-        """Get the status of a pod."""
-        return json.dumps({"pod": pod_name, "status": {"phase": phase}})
+    def pods_list_in_namespace(
+        namespace: str, labelSelector: str = "", fieldSelector: str = ""
+    ) -> str:
+        """List pods in a namespace."""
+        return f"NAMESPACE   NAME   STATUS\n{namespace}   cart   {phase}"
 
-    return get_pod_status
+    return pods_list_in_namespace
 
 
 def _write_tool() -> BaseTool:
     @tool
-    def delete_pod(pod_name: str) -> str:
+    def pods_delete(name: str, namespace: str) -> str:
         """Delete a pod so its Deployment recreates it."""
-        return f"deleted pod {pod_name}"
+        return f"deleted pod {name}"
 
-    return delete_pod
+    return pods_delete
 
 
 def _model_responses() -> list[BaseMessage]:
     # planner, kubernetes tool-call, kubernetes final, risk assessment, rca text
     return [
-        AIMessage(content='[{"tool":"get_pod_status","rationale":"check the pod"}]'),
+        AIMessage(content='[{"tool":"pods_list_in_namespace","rationale":"check the pod"}]'),
         AIMessage(
             content="",
-            tool_calls=[{"name": "get_pod_status", "args": {"pod_name": "cart"}, "id": "c1"}],
+            tool_calls=[
+                {"name": "pods_list_in_namespace", "args": {"namespace": "default"}, "id": "c1"}
+            ],
         ),
         AIMessage(content="Investigation complete."),
         AIMessage(content=json.dumps(_RISK)),
@@ -96,6 +108,9 @@ def _initial(incident_id: UUID, correlation_id: UUID) -> dict[str, Any]:
         "approval": None,
         "remediation_result": None,
         "verification_result": None,
+        "recommendation": None,
+        "remediation_attempts": 0,
+        "resolved": False,
         "messages": [],
     }
 
@@ -231,16 +246,21 @@ async def test_rejection_path_skips_automation(
     assert "RemediationExecuted" not in events
 
 
-async def test_verification_failure_marks_incident_failed(
+async def test_unrecovered_remediation_escalates(
     session_factory: async_sessionmaker[AsyncSession],
     db_session: AsyncSession,
     incident: tuple[UUID, UUID],
     make_chat_model: Callable[[Sequence[BaseMessage]], Any],
     make_k8s_client: Callable[[Sequence[BaseTool]], Any],
     fake_archiver: Any,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    # The pod never returns to Running → verification fails. With the attempt cap
+    # set to 1 (so the retry loop does not re-invoke the fixed fake model), the
+    # incident escalates with the recommendation rather than silently closing
+    # (ADR 0013).
+    monkeypatch.setattr("sentinel.graph.builder._MAX_REMEDIATION_ATTEMPTS", 1)
     incident_id, correlation_id = incident
-    # The pod never returns to Running → the verification check fails.
     deps = _deps(
         session_factory,
         make_chat_model(_model_responses()),
@@ -263,7 +283,7 @@ async def test_verification_failure_marks_incident_failed(
     incident_row = (
         await db_session.execute(select(Incident).where(Incident.id == incident_id))
     ).scalar_one()
-    assert incident_row.status == "failed"
+    assert incident_row.status == "escalated"
 
 
 async def test_risk_node_is_idempotent_across_resume(
