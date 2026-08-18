@@ -205,6 +205,8 @@ async def build_runtime(settings: Settings) -> AsyncIterator[IncidentRuntime]:
     outbox relay loop, and the startup resume-scan. Used by ``api.main``; the
     integration tests build :class:`IncidentRuntime` directly with fakes."""
     from langgraph.checkpoint.postgres.aio import AsyncPostgresSaver
+    from psycopg.rows import dict_row
+    from psycopg_pool import AsyncConnectionPool
 
     from sentinel.api.startup import resume_scan
     from sentinel.db.engine import create_engine, create_session_factory
@@ -222,7 +224,20 @@ async def build_runtime(settings: Settings) -> AsyncIterator[IncidentRuntime]:
     raw_url = settings.database_url.replace("+psycopg", "")
 
     stop = asyncio.Event()
-    async with AsyncPostgresSaver.from_conn_string(raw_url) as saver:
+    # A connection POOL backs the checkpointer (not a single connection), so a
+    # dropped or blipped DB connection is replaced from the pool rather than
+    # failing every in-flight graph run — real resilience, and it rides out a
+    # local port-forward's brief reconnects (ADR 0012). The kwargs mirror what
+    # AsyncPostgresSaver.from_conn_string sets on its single connection.
+    async with AsyncConnectionPool(
+        conninfo=raw_url,
+        max_size=10,
+        kwargs={"autocommit": True, "prepare_threshold": 0, "row_factory": dict_row},
+    ) as pool:
+        # row_factory=dict_row is set via kwargs above (what the saver needs),
+        # but mypy can't infer it through the kwargs dict, so the pool's static
+        # type is the default tuple-row — the ignore is that gap, not a real one.
+        saver = AsyncPostgresSaver(pool)  # type: ignore[arg-type]
         await saver.setup()
         deps = WriteNodeDeps(
             session_factory=session_factory,

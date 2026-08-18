@@ -67,6 +67,12 @@ would hit. This ADR records the fixes.
    approval and no live run to resume it. The startup resume-scan now fails these
    orphans so they do not hang at `open`. Incidents paused at the approval
    interrupt are unaffected — they remain resumeable (ADR 0006/0007).
+9. **Pooled checkpointer connection.** The `AsyncPostgresSaver` is backed by an
+   `AsyncConnectionPool`, not a single connection, so a dropped/blipped DB
+   connection is replaced from the pool rather than failing every in-flight graph
+   run. Surfaced during a long live e2e run where a flaky DB tunnel closed the
+   single connection and the (correct) guard from #7 marked the in-flight
+   incidents `failed`; the pool removes that fragility.
 
 ## Verified
 
