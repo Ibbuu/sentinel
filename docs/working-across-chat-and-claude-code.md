@@ -62,6 +62,11 @@ Same Claude, different working environment. You use them in tandem.
 - A change to the architecture document itself — the `.docx` is generated
   from a build script, not hand-edited.
 - You're stuck on a debugging problem and want a second read.
+- **Drift trigger:** if chat has been generating *file contents* rather than
+  *instructions* (ADR text drafted in chat, docx regenerations, phase docs),
+  that is now recognized as a drift signal. Chat should read the current repo
+  state (via paste) before writing, and its output should mostly be
+  instructions for Claude Code to apply — not files.
 
 The output of a chat session is usually a new ADR, an updated `CLAUDE.md`,
 or a regenerated architecture doc — files you then commit from Claude

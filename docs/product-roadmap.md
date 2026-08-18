@@ -9,6 +9,22 @@ multi-tenancy, security, HA, and the dashboard to the end. For a product those
 are **entry requirements**, not finishing touches, so they move to the front.
 The portfolio phase numbers still exist; this maps them onto product phases.
 
+## Open product questions (gate P0 — each needs an ADR by its deadline)
+
+These are product-shape decisions, not engineering ones, and they gate the P0
+build. Each must be resolved in an ADR by its deadline:
+
+- **(a) Customer segment** — enterprise vs. mid-market vs. prosumer. Shapes auth,
+  compliance, and pricing. *ADR before P0a ends.*
+- **(b) Deployment model** — self-hosted-in-customer-cluster vs.
+  SaaS-with-agent-in-customer-cluster. Shapes the entire HA + security design.
+  *ADR before P0a ends.*
+- **(c) Pricing shape** — per-cluster, per-node, per-incident, or per-token.
+  Shapes cost governance and metering. *ADR before P0b ends.*
+- **(d) GitOps-for-config decision boundary** — when the agent opens a pull
+  request vs. applies a config change directly. Shapes the action model.
+  *ADR before P2 ends.*
+
 ## Done
 
 - **Phase 0 — Foundations** and **Phase 1 — Walking skeleton**, advanced well
@@ -20,20 +36,34 @@ The portfolio phase numbers still exist; this maps them onto product phases.
 
 ### P0 — Product Foundation *(the gate to any paid customer)*
 The things without which we cannot sell or safely run for a second customer.
+**Split into three sub-floors so "ship P0a before starting P0b" is enforceable
+— P0 as one bucket is the accordion-phase trap** (a single foundation bucket
+silently absorbs scope and never ships). Each sub-floor carries its own estimate.
+
+#### P0a — Multi-customer safety floor *(~4–6 weeks)*
+Below this floor a second customer is unsafe.
 - **Authentication & authorization**: OIDC/SSO, user management, operator RBAC.
-  Replace the `X-Sentinel-Operator` stub and shared webhook token.
-- **Multi-tenancy isolation**: enforce `tenant_id` (row-level security), user→
-  tenant mapping, and **per-customer cluster credentials** — no shared defaults.
-- **Credential & secret security at scale**: per-customer least-privilege
-  cluster access, secrets management, complete action audit (extend the event
-  log to a tamper-evident audit trail).
-- **Real deployment model**: run Sentinel **in-cluster / hosted**, not a local
-  process over a port-forward; Helm chart for Sentinel itself; **HA**
-  (stateless or leader-elected, multi-instance).
+  Replace the `X-Sentinel-Operator` stub and the shared webhook token.
+- **Enforced multi-tenancy**: `tenant_id` enforced via **row-level security**,
+  user→tenant mapping, **per-tenant cluster credentials**, and **per-tenant
+  secret scoping** — no shared defaults.
+
+#### P0b — Operational floor *(~4–6 weeks)*
+Below this floor we cannot operate it as a service.
+- **In-cluster HA deployment + Helm** for Sentinel itself (stateless or
+  leader-elected, multi-instance; no operator laptop in the path).
+- **Product self-observability**: SLOs on the agent system itself, alerting on
+  its own failures, **LangSmith active in production**.
 - **LLM cost & rate governance**: per-tenant budgets, rate limiting, model
   selection, caching.
-- **Product self-observability**: LangSmith active, SLOs on the agent system
-  itself, alerting on its own failures, a CD pipeline, and DR.
+
+#### P0c — Compliance-adjacent floor *(~4–8 weeks)*
+Below this floor an enterprise buyer's security review fails.
+- **Credential security posture**: per-customer least-privilege cluster access,
+  secrets management at scale.
+- **Immutable audit trail**: extend the event log to a tamper-evident record of
+  every action.
+- **CD with promotion gates** and a **documented, tested DR** plan.
 
 ### P1 — Trust & Safety depth *(before broadening what it touches)*
 Harden *how* it acts before widening *what* it acts on.

@@ -604,10 +604,10 @@ proved.
 
 **E2E tests** (`agents/tests/e2e/`): tagged `@pytest.mark.e2e`, opt-in
 (`pytest -m e2e`), not in the default CI job. Talks to a real EKS
-cluster and a real Anthropic API. This is the tier that runs the
-acceptance-criteria scenario in section 9. Not run on every PR — it
-costs money and needs credentials. Run as a nightly job or manually
-before merging a big change.
+cluster and the configured LLM provider (ADR 0010, default OpenAI). This is
+the tier that runs the acceptance-criteria scenario in section 9. Not run on
+every PR — it costs money and needs credentials. Run as a nightly job or
+manually before merging a big change.
 
 **Startup routine (interrupted-threads resume).** The
 `api/startup.py` routine, on FastAPI startup, scans the checkpointer for
@@ -697,28 +697,26 @@ Phase 1's problem. Each gets a home:
 
 ---
 
-## 11. What Claude Code should do first
+## 11. How Phase 1 was built
 
-The order that minimizes rework:
+The build order that was followed (it minimized rework):
 
-1. Extend `infra/aws/` with `rds.tf` and apply.
-2. Wire `config.py`, `db/engine.py`, `db/models.py`. Run the migration.
-3. Write `events/envelope.py` + `events/catalog.py` + `events/outbox.py`
-   with unit tests. This is small and clarifies the event vocabulary
-   before the nodes start emitting them.
-4. Write `graph/state.py` — the pydantic models for `IncidentState`
-   fields. Same reason: shared vocabulary first.
-5. Write `mcp/kubernetes.py` — the two clients. Verify by hand against
-   the deployed servers (`k8s-mcp-readonly` and `k8s-mcp-write`).
-6. Write the seven nodes, node-by-node, with unit tests each. Order:
-   supervisor, planner, kubernetes, risk (with interrupt), automation,
-   verification, RCA sink.
-7. Write `graph/builder.py` — assemble the StateGraph.
-8. Write `api/app.py` + routes + startup routine. Test with the CLI
-   before writing e2e tests.
-9. Write the CLI (`cli/main.py` + commands).
-10. Write the alertmanager ingester and the Slack egress adapter.
-11. Write the e2e acceptance-criteria tests. Run them.
-
-Bring anything ambiguous back to chat. Don't invent architecture inside
-the implementation.
+1. Extended `infra/aws/` with `rds.tf` and applied it.
+2. Wired `config.py`, `db/engine.py`, `db/models.py`; ran the migration.
+3. Wrote `events/envelope.py` + `events/catalog.py` + `events/outbox.py`
+   with unit tests — small, and it clarified the event vocabulary before the
+   nodes started emitting them.
+4. Wrote `graph/state.py` — the pydantic models for `IncidentState` fields.
+5. Wrote `mcp/kubernetes.py` — the two clients, verified by hand against the
+   deployed servers (`k8s-mcp-readonly` and `k8s-mcp-write`).
+6. Wrote the seven nodes, node-by-node, with unit tests each: supervisor,
+   planner, kubernetes, risk (with interrupt), automation, verification, RCA
+   sink.
+7. Assembled the StateGraph in `graph/builder.py`.
+8. Wrote `api/app.py` + routes + startup routine.
+9. Wrote the CLI (`cli/main.py` + commands).
+10. Wrote the alertmanager ingester and the Slack egress adapter.
+11. Wrote and ran the e2e acceptance tests — then, during live fault testing,
+    advanced the remediation well past the walking skeleton (ADRs 0011–0013:
+    intelligent diagnose/remediate-or-recommend, capped loop, honest
+    verification, resilience).

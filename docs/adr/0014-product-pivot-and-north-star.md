@@ -34,12 +34,17 @@ becomes the goal" — which has now happened.
    playbooks; multi-tenant + least-privilege by construction; prove it
    continuously.
 2. **Re-sequence the roadmap for launch** (`docs/product-roadmap.md`). The
-   product-entry requirements — auth, multi-tenancy, credential security, HA,
-   deployment, cost/rate governance, self-observability — move to a **P0
-   "Product Foundation"** phase ahead of feature depth. Trust & safety (Critic
-   agent + regression evals, portfolio Phase 3 + Phase-6 eval) become **P1**,
-   before broadening coverage. Evidence depth, action breadth, memory, dashboard,
-   and GA hardening follow.
+   product-entry requirements move ahead of feature depth into a **P0 "Product
+   Foundation"** phase, split into three enforceable sub-floors so scope cannot
+   quietly accordion: **P0a** (multi-customer safety — OIDC, RBAC, enforced
+   multi-tenancy via RLS, per-tenant credentials + secret scoping), **P0b**
+   (operational — in-cluster HA + Helm, product self-observability, LLM cost/rate
+   governance, LangSmith in prod), and **P0c** (compliance-adjacent — credential
+   security posture, immutable audit trail, CD with promotion gates, documented
+   DR); each ships before the next starts. Trust & safety (Critic agent +
+   regression evals, portfolio Phase 3 + Phase-6 eval) become **P1**, before
+   broadening coverage. Evidence depth, action breadth, memory, dashboard, and GA
+   hardening follow.
 3. **Keep the validated core and its decisions** (ADRs 0010–0013): intelligent
    remediation, honest verification, SRE-scoped RBAC, OpenAI default,
    pooled-checkpointer resilience. The pivot re-prioritizes; it does not discard.
