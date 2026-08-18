@@ -5,6 +5,19 @@ convention it is not edited from Claude Code. This file lists the precise,
 accepted deltas between that doc and what Phase 1 actually built, so you can
 fold them into the next regeneration. Each is already captured in an ADR.
 
+## 0. Product pivot — supersedes the "portfolio/demo" framing (ADR 0014)
+- **Doc says (§1 Guiding Principles, §11 Roadmap, §12 Open Questions):** framed
+  as a portfolio/learning build ("avoid infrastructure that doesn't serve the
+  learning objective or the demo"); multi-tenancy, auth, and hardening deferred
+  to the end / "only needed if a real SaaS product becomes the goal."
+- **Now:** this is a **sellable product**. The North Star (`docs/NORTH_STAR.md`)
+  is the guiding statement; the roadmap is **re-sequenced for launch**
+  (`docs/product-roadmap.md`) with auth, multi-tenancy, credential security, and
+  HA pulled into a **P0 Product Foundation** phase ahead of feature depth.
+- **Suggested edit:** replace the demo-oriented guiding principle and the §11
+  portfolio phase table with the North Star + the P0–P6 product sequencing;
+  move multi-tenancy/auth out of §12 "Open Questions" into P0 requirements.
+
 ## 1. Default LLM provider: OpenAI, not Claude (ADR 0010)
 - **Doc says (§2):** "Claude (Anthropic API) as the default model for every
   agent node."

@@ -18,5 +18,8 @@ new one instead.
 | [0009](0009-rds-managed-password-rotation.md) | RDS master password: AWS-managed with automatic rotation | Accepted |
 | [0010](0010-llm-provider-selection.md) | Config-selectable LLM provider (Anthropic or OpenAI) | Accepted |
 | [0011](0011-agent-grounding.md) | Agent grounding: evidence content, context anchoring, quality eval | Accepted |
+| [0012](0012-production-hardening-from-fault-testing.md) | Production hardening from live fault testing (honest verification, resilience) | Accepted |
+| [0013](0013-intelligent-remediation.md) | Intelligent remediation: diagnose, remediate-or-recommend, capped loop, SRE-scope RBAC | Accepted |
+| [0014](0014-product-pivot-and-north-star.md) | Product pivot: portfolio demo → sellable product; North Star + launch re-sequencing | Accepted |
 | [0012](0012-production-hardening-from-fault-testing.md) | Production hardening from live acceptance + fault-injection testing | Accepted |
 | [0013](0013-intelligent-remediation.md) | Intelligent remediation: diagnose, remediate-or-recommend, capped loop | Accepted |
