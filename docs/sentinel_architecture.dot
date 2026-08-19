@@ -1,0 +1,125 @@
+digraph sentinel {
+  rankdir=TB;
+  compound=true;
+  fontname="Helvetica";
+  splines=polyline;
+  nodesep=0.35;
+  ranksep=0.55;
+  bgcolor="white";
+  node [shape=box, style="rounded,filled", fontname="Helvetica", fontsize=12, margin="0.18,0.12"];
+  edge [fontname="Helvetica", fontsize=10, color="#8A8A85", arrowsize=0.8];
+
+  subgraph cluster_external {
+    label="External actors & systems";
+    style="rounded,filled"; color="#B4B2A9"; fillcolor="#F5F4EF"; fontsize=14; fontname="Helvetica-Bold";
+    alertsource [label="Alertmanager /\nPagerDuty", fillcolor="#E3E1D9", color="#5F5E5A"];
+    oncall      [label="On-call engineer\n(human approver)", fillcolor="#E3E1D9", color="#5F5E5A"];
+    github_ext  [label="GitHub\n(PRs for config)", fillcolor="#E3E1D9", color="#5F5E5A"];
+    dashboard   [label="Operator UI\n(P5)", fillcolor="#B9E4F5", color="#0B6E8C"];
+  }
+
+  subgraph cluster_customer {
+    label="Customer's AWS + EKS (single tenant view)";
+    style="rounded,filled"; color="#BA7517"; fillcolor="#FDF6EA"; fontsize=15; fontname="Helvetica-Bold";
+
+    subgraph cluster_eks {
+      label="Customer EKS cluster";
+      style="rounded,filled"; color="#185FA5"; fillcolor="#EDF5FC"; fontsize=13; fontname="Helvetica-Bold";
+
+      subgraph cluster_agents {
+        label="Sentinel — agent runtime (LangGraph)";
+        style="rounded,filled"; color="#534AB7"; fillcolor="#F2F1FD"; fontsize=12; fontname="Helvetica-Bold";
+
+        supervisor        [label="Supervisor",             fillcolor="#CECBF6", color="#3C3489"];
+        planner           [label="Planner",                fillcolor="#CECBF6", color="#3C3489"];
+        risk_agent        [label="Risk & approval\n(diagnose → apply |\nrecommend | escalate)", fillcolor="#FAC775", color="#854F0B"];
+        automation_agent  [label="Automation\n(SRE-scoped, namespaced)", fillcolor="#CECBF6", color="#3C3489"];
+        verification_agent[label="Verification\n(labelSelector +\nconsecutive stable)", fillcolor="#CECBF6", color="#3C3489"];
+        critic_agent      [label="Critic\n(P1)", fillcolor="#FCE9A8", color="#8A6D0B"];
+        documentation_agent[label="Documentation\n(RCA + recommendation +\nprevention)", fillcolor="#CECBF6", color="#3C3489"];
+        memory_agent      [label="Memory\n(P4)",           fillcolor="#CECBF6", color="#3C3489"];
+        evaluation_agent  [label="Regression eval\nharness (P1)",   fillcolor="#FCE9A8", color="#8A6D0B"];
+
+        k8s_agent         [label="Kubernetes",       fillcolor="#9FE1CB", color="#085041"];
+        monitoring_agent  [label="Monitoring (P2)",  fillcolor="#9FE1CB", color="#085041"];
+        logging_agent     [label="Logging (P2)",     fillcolor="#9FE1CB", color="#085041"];
+        correlation_agent [label="Correlation (P2)", fillcolor="#9FE1CB", color="#085041"];
+        rca_agent         [label="Root cause\nanalysis (P2)", fillcolor="#9FE1CB", color="#085041"];
+        github_agent      [label="GitOps agent (P3)\n(PRs for config)", fillcolor="#9FE1CB", color="#085041"];
+        database_agent    [label="Database (P3)",     fillcolor="#9FE1CB", color="#085041"];
+
+        { rank=same; k8s_agent; monitoring_agent; logging_agent; database_agent; }
+      }
+
+      subgraph cluster_workload {
+        label="Customer workloads (Online Boutique in demo)";
+        style="rounded,filled"; color="#3B6D11"; fillcolor="#F1F7E8"; fontsize=12; fontname="Helvetica-Bold";
+        boutique [label="Customer services\n(observed & remediated)", fillcolor="#C0DD97", color="#27500A"];
+      }
+
+      subgraph cluster_mcp {
+        label="MCP layer (least-privilege boundaries)";
+        style="rounded,filled"; color="#993556"; fillcolor="#FCF0F4"; fontsize=12; fontname="Helvetica-Bold";
+        k8s_ro  [label="k8s-mcp-readonly\n--read-only + RBAC:\nget/list/watch", fillcolor="#F4C0D1", color="#72243E"];
+        k8s_rw  [label="k8s-mcp-write\nnamespaced Role, SRE scope\n(no ClusterRole, no nodes)", fillcolor="#F4C0D1", color="#72243E"];
+        grafana_mcp [label="Grafana MCP (P2)\n(Prom + Loki + Tempo)", fillcolor="#F4C0D1", color="#72243E"];
+      }
+
+      tracing [label="LLM observability\n(cost / latency / trace)", style="rounded,dashed,filled", fillcolor="#EDEDED", color="#666666"];
+    }
+
+    rds         [label="RDS Postgres\n+ RLS (P0a)",   shape=cylinder, fillcolor="#FAC775", color="#854F0B"];
+    secrets     [label="Secrets Manager\n(per-tenant scoping)", fillcolor="#FAC775", color="#854F0B"];
+    s3          [label="S3\n(RCA archive)",           shape=box3d,    fillcolor="#FAC775", color="#854F0B"];
+
+    { rank=same; rds; secrets; s3; }
+  }
+
+  subgraph cluster_model {
+    label="LLM (provider-agnostic — Claude or OpenAI, config-selectable)";
+    style="rounded,filled"; color="#0B5C6E"; fillcolor="#EEF7F8"; fontsize=12; fontname="Helvetica-Bold";
+    model [label="LangChain BaseChatModel", fillcolor="#A9D8E0", color="#0B5C6E"];
+  }
+
+  alertsource -> supervisor [label="AlertReceived", fontcolor="#3C3489", color="#534AB7", penwidth=1.4];
+  supervisor -> planner;
+  planner -> memory_agent [style=dashed, label="similar past (P4)"];
+  planner -> k8s_agent; planner -> monitoring_agent; planner -> logging_agent; planner -> database_agent;
+
+  k8s_agent -> k8s_ro [style=dashed, color="#888780"];
+  monitoring_agent -> grafana_mcp [style=dashed, color="#888780"];
+  logging_agent -> grafana_mcp [style=dashed, color="#888780"];
+  correlation_agent -> grafana_mcp [style=dashed, color="#888780"];
+  k8s_ro -> boutique [style=dashed, color="#888780"];
+  grafana_mcp -> boutique [style=dashed, color="#888780"];
+
+  k8s_agent -> correlation_agent; monitoring_agent -> correlation_agent;
+  logging_agent -> correlation_agent; database_agent -> correlation_agent;
+
+  correlation_agent -> rca_agent -> critic_agent -> risk_agent;
+  critic_agent -> rca_agent [style=dashed, constraint=false, label="revise (\u2264 2)", fontcolor="#8A6D0B", color="#8A6D0B"];
+
+  risk_agent -> oncall [label="ApprovalRequested", style=dashed, fontcolor="#854F0B"];
+  oncall -> automation_agent [label="approved", style=dashed, fontcolor="#854F0B"];
+  risk_agent -> documentation_agent [label="escalate /\nrecommend", style=dashed, fontcolor="#854F0B", constraint=false];
+
+  automation_agent -> k8s_rw [label="apply\n(3-attempt cap)", fontcolor="#3C3489"];
+  k8s_rw -> boutique [style=dashed, color="#888780"];
+  automation_agent -> github_agent -> github_ext [label="PR for config (P3)"];
+  automation_agent -> verification_agent -> documentation_agent -> memory_agent;
+  memory_agent -> rds [dir=both, penwidth=1.2, label="pgvector (P4)"];
+  documentation_agent -> s3 [style=dashed, color="#888780", label="RCA reports"];
+  evaluation_agent -> memory_agent [style=dashed];
+
+  supervisor -> model [style=dashed, color="#0B5C6E"];
+  risk_agent -> model [style=dashed, color="#0B5C6E"];
+  planner -> model [style=dashed, color="#0B5C6E"];
+
+  oncall -> dashboard [style=dashed, color="#0B6E8C", label="reviews & approves"];
+  memory_agent -> dashboard [style=dashed, color="#0B6E8C", label="incident timeline"];
+  risk_agent -> dashboard [style=dashed, color="#0B6E8C", constraint=false];
+
+  supervisor -> tracing [style=dotted, color="#999999"];
+  automation_agent -> tracing [style=dotted, color="#999999"];
+  critic_agent -> tracing [style=dotted, color="#999999"];
+}
