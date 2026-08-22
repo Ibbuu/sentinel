@@ -21,3 +21,6 @@ new one instead.
 | [0012](0012-production-hardening-from-fault-testing.md) | Production hardening from live fault testing (honest verification, resilience) | Accepted |
 | [0013](0013-intelligent-remediation.md) | Intelligent remediation: diagnose, remediate-or-recommend, capped loop, SRE-scope RBAC | Accepted |
 | [0014](0014-product-pivot-and-north-star.md) | Product pivot: portfolio demo → sellable product; North Star + launch re-sequencing | Accepted |
+| [0015](0015-deployment-model.md) | Deployment model: self-hosted in customer cluster (SHIC) | Accepted |
+| [0016](0016-customer-segment.md) | Customer segment: mid-market primary | Accepted |
+| [0017](0017-auth-and-tenancy.md) | Authentication, operator RBAC, tenancy enforcement | Accepted |
