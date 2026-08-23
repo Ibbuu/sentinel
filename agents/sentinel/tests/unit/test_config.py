@@ -23,7 +23,7 @@ def test_settings_load_from_env(monkeypatch: pytest.MonkeyPatch) -> None:
 def test_defaults_applied(monkeypatch: pytest.MonkeyPatch) -> None:
     _base_env(monkeypatch)
     settings = Settings()
-    assert settings.default_tenant_id == DEFAULT_TENANT_ID
+    assert settings.tenant_id == DEFAULT_TENANT_ID
     assert settings.aws_region == "us-east-1"
     assert settings.log_level == "INFO"
     assert settings.slack_webhook_url is None

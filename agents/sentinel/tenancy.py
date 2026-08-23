@@ -1,11 +1,13 @@
 """Single hardcoded tenant for Phase 1 (ADR 0004 §1).
 
 Every persisted row carries ``tenant_id`` from day one so that the future
-SaaS multi-tenant expansion is a code change, not a data migration. In
-Phase 1 there is exactly one tenant, defined here once and seeded by the
-``0001_phase1_core`` migration. ``config.Settings.default_tenant_id``
-defaults to this constant, and the repository layer scopes every query by
-the tenant id it is constructed with.
+SaaS multi-tenant expansion is a code change, not a data migration. Under
+SHIC (ADR 0015) there is exactly one tenant per deployment, seeded by the
+``0001_phase1_core`` migration. ``config.Settings.tenant_id`` defaults to
+this constant (Helm overrides it via ``SENTINEL_TENANT_ID``, ADR 0017 §4),
+and the repository layer scopes every query by the tenant id it is
+constructed with — enforced at the database by row-level security from
+migration 0006 onward.
 """
 
 from uuid import UUID

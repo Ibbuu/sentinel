@@ -11,14 +11,15 @@ evidence) to establish the pattern and prove tenant scoping. The remaining
 aggregates get their repository methods in the chunks that first need them.
 """
 
-from collections.abc import Sequence
+from collections.abc import AsyncIterator, Sequence
+from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from typing import Any
 from uuid import UUID
 
-from sqlalchemy import func, or_, select
-from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy import func, or_, select, text
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from sentinel.db.models import (
     Approval,
@@ -39,9 +40,11 @@ _TERMINAL_INCIDENT_STATUSES = frozenset({"closed", "failed", "failed_awaiting_hu
 class TenantScopedRepository:
     """Data access for exactly one tenant.
 
-    Construct it with the tenant id (in Phase 1, always
-    ``settings.default_tenant_id``); every read filters on it and every
+    Construct it with the tenant id (under SHIC, ``settings.tenant_id`` — the
+    one deployment tenant, ADR 0015/0017); every read filters on it and every
     write stamps it, so a caller cannot accidentally reach across tenants.
+    Prefer the :func:`tenant_scoped` helper, which also binds the tenant for
+    row-level security (ADR 0017 §5).
     """
 
     def __init__(self, session: AsyncSession, tenant_id: UUID) -> None:
@@ -469,3 +472,26 @@ class TenantScopedRepository:
             Incident.id.not_in(pending_incident_ids),
         )
         return (await self._session.execute(stmt)).scalars().all()
+
+
+@asynccontextmanager
+async def tenant_scoped(
+    session_factory: async_sessionmaker[AsyncSession], tenant_id: UUID
+) -> AsyncIterator[tuple[AsyncSession, TenantScopedRepository]]:
+    """Open a transaction, bind the tenant for row-level security, and yield the
+    session plus a tenant-scoped repository (ADR 0017 §4-5).
+
+    The single entry point for tenant-scoped DB work. It issues
+    ``set_config('app.tenant_id', <uuid>, true)`` — the parameterizable form of
+    ``SET LOCAL`` (plain ``SET`` takes no bind parameters) — inside the
+    transaction, which is what the RLS policies read. RLS is **fail-closed**: any
+    DB access that skips this path leaves ``app.tenant_id`` unset and the
+    policies raise, so every tenant-scoped query must come through here. Yields
+    the session too because callers emit events on it within the same
+    transaction (the outbox rule)."""
+    async with session_factory() as session, session.begin():
+        await session.execute(
+            text("SELECT set_config('app.tenant_id', :tid, true)"),
+            {"tid": str(tenant_id)},
+        )
+        yield session, TenantScopedRepository(session, tenant_id)

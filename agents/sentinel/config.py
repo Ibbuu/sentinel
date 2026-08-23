@@ -47,8 +47,13 @@ class Settings(BaseSettings):
     #   postgresql+psycopg://user:pass@host:5432/sentinel
     database_url: str
 
-    # --- Tenancy ------------------------------------------------------------
-    default_tenant_id: UUID = DEFAULT_TENANT_ID
+    # --- Tenancy (ADR 0017 §4) ---------------------------------------------
+    # Under SHIC (ADR 0015) one deployment = one tenant; Helm sets these from
+    # its `tenantId` / `tenantName` values (env SENTINEL_TENANT_ID /
+    # SENTINEL_TENANT_NAME). They default to the seeded single tenant so the
+    # offline/dev path and existing tests work unchanged.
+    tenant_id: UUID = DEFAULT_TENANT_ID
+    tenant_name: str = "default"
 
     # --- AWS / storage ------------------------------------------------------
     s3_bucket: str

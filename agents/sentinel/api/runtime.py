@@ -242,7 +242,7 @@ async def build_runtime(settings: Settings) -> AsyncIterator[IncidentRuntime]:
         deps = WriteNodeDeps(
             session_factory=session_factory,
             registry=registry,
-            tenant_id=settings.default_tenant_id,
+            tenant_id=settings.tenant_id,
             # The provider (anthropic | openai) is chosen by settings.llm_provider;
             # build_chat_model constructs it and passes the key from settings
             # explicitly (pydantic loads .env into Settings, not os.environ).
@@ -258,11 +258,11 @@ async def build_runtime(settings: Settings) -> AsyncIterator[IncidentRuntime]:
             graph=graph,
             session_factory=session_factory,
             registry=registry,
-            tenant_id=settings.default_tenant_id,
+            tenant_id=settings.tenant_id,
             identity_labels=settings.alert_identity_labels,
         )
         relay_task = asyncio.create_task(run_relay(session_factory, registry, stop=stop))
-        await resume_scan(session_factory, settings.default_tenant_id, registry)
+        await resume_scan(session_factory, settings.tenant_id, registry)
         try:
             yield runtime
         finally:
