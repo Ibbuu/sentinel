@@ -70,11 +70,14 @@ acceptance-criteria run.
 **In it**
 - `sentinel/` package skeleton + `__init__.py`.
 - `config.py` — `pydantic-settings` config: `DATABASE_URL`,
-  `SENTINEL_DEFAULT_TENANT_ID`, `S3_BUCKET`, `SLACK_WEBHOOK_URL`,
-  `ANTHROPIC_API_KEY`, MCP server URLs, LangSmith env (already set in
-  Phase 0 — read, don't re-add).
-- `tenancy.py` — the hardcoded default tenant UUID + a `tenant_scoped`
-  helper the repository layer builds on (ADR 0004 §1).
+  `SENTINEL_TENANT_ID`, `SENTINEL_TENANT_NAME`, `S3_BUCKET`,
+  `SLACK_WEBHOOK_URL`, `ANTHROPIC_API_KEY`, MCP server URLs, LangSmith env
+  (already set in Phase 0 — read, don't re-add).
+- `tenancy.py` — deployment tenant identity (SHIC — ADR 0015) sourced from
+  `SENTINEL_TENANT_ID` / `SENTINEL_TENANT_NAME`, plus a `tenant_scoped`
+  helper the repository layer builds on (ADR 0004 §1). Under SHIC each
+  deployment is single-tenant; RLS enforcement at the database lands with
+  P0a (ADR 0017).
 - `db/engine.py` — async SQLAlchemy engine + session factory.
 - `db/models.py` — ORM models mirroring **every** table in ADR 0004
   (tenants, incidents, manual_reports, manual_report_attachments, plans,

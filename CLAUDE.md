@@ -101,9 +101,13 @@ consciously via an ADR.
   See §7 of the architecture doc for the catalog.
 - **Postgres is the system of record.** AI memory is separate from
   operational state.
-- **Every persisted row gets `tenant_id` from Phase 1 onward** — defaults
-  to a single hardcoded tenant, exists to make future SaaS expansion a
-  code change instead of a migration.
+- **Every persisted row gets `tenant_id` from Phase 1 onward.** Under SHIC
+  (ADR 0015) each deployment is single-tenant; the tenant identity comes
+  from `SENTINEL_TENANT_ID` set by Helm values. Isolation is enforced at
+  the database by RLS + FORCE RLS (ADR 0017) so that even a query bug
+  cannot leak cross-tenant data. If SAIC (SaaS) is ever added as a second
+  product, only the tenant-resolution wiring changes — the schema is
+  already ready.
 
 ## Working style
 

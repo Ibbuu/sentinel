@@ -105,7 +105,8 @@ agents/
   sentinel/                    NEW top-level package for Phase 1 code
     __init__.py
     config.py                  env-var config (settings via pydantic-settings)
-    tenancy.py                 single hardcoded tenant id, helper for scoping
+    tenancy.py                 deployment tenant id (SHIC — ADR 0015), scoped
+                               by RLS at the DB in P0a (ADR 0017); helper for callers
     db/
       __init__.py
       engine.py                sqlalchemy async engine + session factory
@@ -555,7 +556,12 @@ VALUES ('00000000-0000-0000-0000-000000000001'::UUID, 'default')
 ON CONFLICT DO NOTHING;
 ```
 
-That UUID is the value of `SENTINEL_DEFAULT_TENANT_ID` in `config.py`.
+That UUID is the value of `SENTINEL_TENANT_ID` in `config.py`. Under SHIC
+(ADR 0015) each deployment ships with its own tenant identity, configured
+via Helm values `tenantId` and `tenantName` and exposed to the runtime as
+environment variables `SENTINEL_TENANT_ID` (this UUID) and
+`SENTINEL_TENANT_NAME` (a human-readable label used in UI/logs). Tenant
+resolution is deployment-scoped rather than per-request (ADR 0017 §4).
 
 ---
 
