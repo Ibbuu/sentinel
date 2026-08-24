@@ -26,7 +26,7 @@ from langgraph.types import Command
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from sentinel.config import Settings
-from sentinel.db.repository import TenantScopedRepository
+from sentinel.db.repository import tenant_scoped
 from sentinel.egress.slack import EVENT_TYPES, SUBSCRIBER_NAME, SlackEgressAdapter
 from sentinel.events.catalog import EventType, build_event
 from sentinel.events.outbox import emit
@@ -110,8 +110,7 @@ class IncidentRuntime:
 
     async def _mark_failed(self, incident_id: UUID) -> None:
         try:
-            async with self._session_factory() as session, session.begin():
-                repo = TenantScopedRepository(session, self._tenant_id)
+            async with tenant_scoped(self._session_factory, self._tenant_id) as (session, repo):
                 incident = await repo.get_incident(incident_id)
                 if incident is None or incident.status in _TERMINAL_STATUSES:
                     return
@@ -155,8 +154,7 @@ class IncidentRuntime:
         """Validate the approval is pending, then resume its thread in the
         background. Returns the incident id. The risk node writes the decision
         on the resume pass (ADR 0006 amendment)."""
-        async with self._session_factory() as session:
-            repo = TenantScopedRepository(session, self._tenant_id)
+        async with tenant_scoped(self._session_factory, self._tenant_id) as (session, repo):
             approval = await repo.get_approval(approval_id)
             if approval is None:
                 raise ApprovalNotFound(str(approval_id))
@@ -261,7 +259,9 @@ async def build_runtime(settings: Settings) -> AsyncIterator[IncidentRuntime]:
             tenant_id=settings.tenant_id,
             identity_labels=settings.alert_identity_labels,
         )
-        relay_task = asyncio.create_task(run_relay(session_factory, registry, stop=stop))
+        relay_task = asyncio.create_task(
+            run_relay(session_factory, registry, settings.tenant_id, stop=stop)
+        )
         await resume_scan(session_factory, settings.tenant_id, registry)
         try:
             yield runtime

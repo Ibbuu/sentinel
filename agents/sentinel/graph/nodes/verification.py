@@ -15,7 +15,7 @@ from uuid import UUID
 
 from langchain_core.tools import BaseTool
 
-from sentinel.db.repository import TenantScopedRepository
+from sentinel.db.repository import tenant_scoped
 from sentinel.events.catalog import EventType, build_event
 from sentinel.events.outbox import emit
 from sentinel.graph.checks import VerificationCheck, evaluate_assertion
@@ -48,8 +48,7 @@ def _as_text(output: Any) -> Any:
 
 
 async def _load_checks(deps: ReadOnlyNodeDeps, approval_id: UUID) -> list[VerificationCheck]:
-    async with deps.session_factory() as session:
-        repo = TenantScopedRepository(session, deps.tenant_id)
+    async with tenant_scoped(deps.session_factory, deps.tenant_id) as (session, repo):
         approval = await repo.get_approval(approval_id)
         raw: dict[str, Any] = approval.verification if approval is not None else {"checks": []}
     return [VerificationCheck.model_validate(c) for c in raw.get("checks", [])]
@@ -102,8 +101,7 @@ async def verification(state: IncidentState, deps: ReadOnlyNodeDeps) -> dict[str
     # consecutive-pass streak; only a stably-recovered service does.
     outcome = "succeeded" if (checks and consecutive >= _VERIFY_STABLE_PASSES) else "failed"
 
-    async with deps.session_factory() as session, session.begin():
-        repo = TenantScopedRepository(session, deps.tenant_id)
+    async with tenant_scoped(deps.session_factory, deps.tenant_id) as (session, repo):
         row = await repo.add_verification(
             incident_id=incident_id,
             remediation_id=remediation.remediation_id,

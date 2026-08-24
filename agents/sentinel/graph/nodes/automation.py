@@ -13,7 +13,7 @@ RCA sink.
 import json
 from typing import Any
 
-from sentinel.db.repository import TenantScopedRepository
+from sentinel.db.repository import tenant_scoped
 from sentinel.events.catalog import EventType, build_event
 from sentinel.events.outbox import emit
 from sentinel.graph.deps import WriteNodeDeps
@@ -49,8 +49,7 @@ async def automation(state: IncidentState, deps: WriteNodeDeps) -> dict[str, Any
             status = "failed"
             output = {"error": str(exc)}
 
-    async with deps.session_factory() as session, session.begin():
-        repo = TenantScopedRepository(session, deps.tenant_id)
+    async with tenant_scoped(deps.session_factory, deps.tenant_id) as (session, repo):
         remediation = await repo.add_remediation(
             incident_id=incident_id,
             approval_id=approval.approval_id,

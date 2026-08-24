@@ -20,7 +20,7 @@ from langchain_core.callbacks import AsyncCallbackHandler
 from langchain_core.messages import HumanMessage
 from langgraph.prebuilt import ToolNode, create_react_agent
 
-from sentinel.db.repository import TenantScopedRepository
+from sentinel.db.repository import tenant_scoped
 from sentinel.events.catalog import EventType, build_event
 from sentinel.events.outbox import emit
 from sentinel.graph.context import incident_focus, incident_namespace
@@ -70,8 +70,10 @@ class _EvidenceRecorder(AsyncCallbackHandler):
         await self._record(name, {"input": input_str, "error": str(error)})
 
     async def _record(self, tool_name: str, payload: dict[str, Any]) -> None:
-        async with self._deps.session_factory() as session, session.begin():
-            repo = TenantScopedRepository(session, self._deps.tenant_id)
+        async with tenant_scoped(self._deps.session_factory, self._deps.tenant_id) as (
+            session,
+            repo,
+        ):
             row = await repo.add_evidence(
                 incident_id=self._incident_id,
                 source="kubernetes",

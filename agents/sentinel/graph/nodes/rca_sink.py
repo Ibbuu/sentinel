@@ -20,7 +20,7 @@ from typing import Any
 
 from langchain_core.messages import HumanMessage, SystemMessage
 
-from sentinel.db.repository import TenantScopedRepository
+from sentinel.db.repository import tenant_scoped
 from sentinel.events.catalog import EventType, build_event
 from sentinel.events.outbox import emit
 from sentinel.graph.deps import ReadOnlyNodeDeps
@@ -102,8 +102,7 @@ async def rca_sink(state: IncidentState, deps: ReadOnlyNodeDeps) -> dict[str, An
         except Exception:  # noqa: BLE001 — S3 failure must not fail the incident
             log.exception("rca.s3_write_failed", incident_id=str(incident_id), s3_key=s3_key)
 
-    async with deps.session_factory() as session, session.begin():
-        repo = TenantScopedRepository(session, deps.tenant_id)
+    async with tenant_scoped(deps.session_factory, deps.tenant_id) as (session, repo):
         await emit(
             session,
             build_event(

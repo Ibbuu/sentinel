@@ -6,9 +6,12 @@ delivered; on failure retry with exponential backoff + jitter; after
 from future polls). After each pass, ``events.published_at`` is set for
 events whose every delivery has succeeded.
 
-The relay is a **system worker**, not a tenant-scoped query — it processes
-pending deliveries across all tenants. That is a deliberate, documented
-exception to the repository tenant-scoping discipline (ADR 0004 §1).
+The relay is a **system worker** rather than a repository query, but under
+SHIC (ADR 0015) a deployment holds exactly one tenant, so each pass binds
+``app.tenant_id`` to that tenant before running — satisfying the fail-closed
+row-level security from migration 0006 (ADR 0017 §5). If SAIC (multi-tenant)
+is ever added, this loop iterates tenants; the seam is the ``tenant_id``
+argument.
 
 Dispatch happens inside the poll transaction, holding ``FOR UPDATE OF
 event_deliveries`` locks on the claimed rows. ``SKIP LOCKED`` means a
@@ -22,8 +25,9 @@ import contextlib
 import random
 from dataclasses import dataclass
 from datetime import datetime, timedelta
+from uuid import UUID
 
-from sqlalchemy import select, update
+from sqlalchemy import select, text, update
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from sentinel.db.models import Event as EventRow
@@ -155,17 +159,23 @@ async def _mark_fully_published(session: AsyncSession, now: datetime) -> None:
 async def run_relay(
     session_factory: async_sessionmaker[AsyncSession],
     registry: SubscriberRegistry,
+    tenant_id: UUID,
     *,
     stop: asyncio.Event,
     interval: float = POLL_INTERVAL_SECONDS,
 ) -> None:
     """Run the relay until ``stop`` is set, polling every ``interval`` seconds.
     Each pass is its own transaction; a pass that errors is logged and the
-    loop continues."""
+    loop continues. Each pass binds ``app.tenant_id`` to the deployment's tenant
+    so its queries satisfy row-level security (ADR 0017 §5)."""
 
     while not stop.is_set():
         try:
             async with session_factory() as session, session.begin():
+                await session.execute(
+                    text("SELECT set_config('app.tenant_id', :tid, true)"),
+                    {"tid": str(tenant_id)},
+                )
                 await relay_once(session, registry)
         except Exception:  # noqa: BLE001 — the loop must outlive a bad pass
             log.exception("event.relay.pass_failed")

@@ -56,7 +56,7 @@ async def test_archives_and_deletes_aged_events(db_session: AsyncSession) -> Non
     await db_session.commit()
 
     archiver = _FakeArchiver()
-    stats = await archive_old_events(db_session, archiver, now=utcnow())
+    stats = await archive_old_events(db_session, archiver, DEFAULT_TENANT_ID, now=utcnow())
     await db_session.commit()
 
     assert stats.archived == 1
@@ -72,7 +72,7 @@ async def test_recent_events_are_untouched(db_session: AsyncSession) -> None:
     db_session.add(recent)
     await db_session.commit()
 
-    stats = await archive_old_events(db_session, _FakeArchiver(), now=utcnow())
+    stats = await archive_old_events(db_session, _FakeArchiver(), DEFAULT_TENANT_ID, now=utcnow())
     await db_session.commit()
 
     assert stats.archived == 0
@@ -83,11 +83,11 @@ async def test_retention_is_idempotent_on_restart(db_session: AsyncSession) -> N
     db_session.add(_old_event(days=200))
     await db_session.commit()
 
-    await archive_old_events(db_session, _FakeArchiver(), now=utcnow())
+    await archive_old_events(db_session, _FakeArchiver(), DEFAULT_TENANT_ID, now=utcnow())
     await db_session.commit()
 
     # Second run finds nothing left to do.
-    stats = await archive_old_events(db_session, _FakeArchiver(), now=utcnow())
+    stats = await archive_old_events(db_session, _FakeArchiver(), DEFAULT_TENANT_ID, now=utcnow())
     await db_session.commit()
     assert stats.archived == 0
 
@@ -101,7 +101,9 @@ async def test_archive_failure_leaves_the_row(db_session: AsyncSession) -> None:
     await db_session.commit()
 
     with pytest.raises(RuntimeError):
-        await archive_old_events(db_session, _FakeArchiver(fail=True), now=utcnow())
+        await archive_old_events(
+            db_session, _FakeArchiver(fail=True), DEFAULT_TENANT_ID, now=utcnow()
+        )
     await db_session.rollback()
 
     assert await _event_count(db_session, event_id) == 1
@@ -123,7 +125,7 @@ async def test_delete_cascades_to_delivery_rows(db_session: AsyncSession) -> Non
     )
     await db_session.commit()
 
-    await archive_old_events(db_session, _FakeArchiver(), now=utcnow())
+    await archive_old_events(db_session, _FakeArchiver(), DEFAULT_TENANT_ID, now=utcnow())
     await db_session.commit()
 
     remaining = (

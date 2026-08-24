@@ -15,7 +15,7 @@ from uuid import UUID
 
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from sentinel.db.repository import TenantScopedRepository
+from sentinel.db.repository import tenant_scoped
 from sentinel.events.catalog import EventType, build_event
 from sentinel.events.outbox import emit
 from sentinel.events.registry import SubscriberRegistry
@@ -32,8 +32,7 @@ async def resume_scan(
     reconcile orphaned incidents — ones left non-terminal with no pending
     approval, i.e. graph runs whose process died mid-flight. Those are failed so
     they don't hang at 'open' forever (a real gap found in resilience testing)."""
-    async with session_factory() as session, session.begin():
-        repo = TenantScopedRepository(session, tenant_id)
+    async with tenant_scoped(session_factory, tenant_id) as (session, repo):
         pending = await repo.mark_pending_approvals_resumeable()
         ids = [approval.id for approval in pending]
         orphaned = await repo.find_orphaned_incidents()

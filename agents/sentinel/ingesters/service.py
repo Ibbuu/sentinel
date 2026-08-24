@@ -19,7 +19,7 @@ from uuid import UUID
 from pydantic import BaseModel
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from sentinel.db.repository import TenantScopedRepository
+from sentinel.db.repository import tenant_scoped
 from sentinel.events.catalog import EventType, IncidentCreatedPayload, build_event
 from sentinel.events.outbox import emit
 from sentinel.events.registry import SubscriberRegistry
@@ -49,9 +49,7 @@ class IngestService:
         self._start_run = start_run
 
     async def ingest(self, trigger: IncidentTrigger) -> IngestResult:
-        async with self._session_factory() as session, session.begin():
-            repo = TenantScopedRepository(session, self._tenant_id)
-
+        async with tenant_scoped(self._session_factory, self._tenant_id) as (session, repo):
             existing = await repo.find_active_incident_by_fingerprint(trigger.fingerprint)
             if existing is not None:
                 return IngestResult(incident_id=existing.id, deduped=True)

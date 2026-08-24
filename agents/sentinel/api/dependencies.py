@@ -8,7 +8,7 @@ from fastapi import Depends, Header, HTTPException, Request, status
 
 from sentinel.api.runtime import IncidentRuntime
 from sentinel.config import Settings
-from sentinel.db.repository import TenantScopedRepository
+from sentinel.db.repository import TenantScopedRepository, tenant_scoped
 
 
 async def operator(x_sentinel_operator: Annotated[str, Header()]) -> str:
@@ -48,9 +48,11 @@ async def alert_webhook_auth(
 async def get_repo(
     runtime: Annotated[IncidentRuntime, Depends(get_runtime)],
 ) -> AsyncIterator[TenantScopedRepository]:
-    """A tenant-scoped repository over a fresh read session (no commit)."""
-    async with runtime.session_factory() as session:
-        yield TenantScopedRepository(session, runtime.tenant_id)
+    """A tenant-scoped repository over a read transaction that binds
+    ``app.tenant_id`` for row-level security (ADR 0017); the transaction commits
+    nothing on a read path."""
+    async with tenant_scoped(runtime.session_factory, runtime.tenant_id) as (_session, repo):
+        yield repo
 
 
 OperatorDep = Annotated[str, Depends(operator)]

@@ -19,6 +19,7 @@ from langchain_core.language_models import BaseChatModel
 from langchain_core.messages import BaseMessage
 from langchain_core.outputs import ChatGeneration, ChatResult
 from langchain_core.tools import BaseTool, tool
+from sqlalchemy import text
 from sqlalchemy.ext.asyncio import (
     AsyncEngine,
     AsyncSession,
@@ -28,7 +29,7 @@ from sqlalchemy.ext.asyncio import (
 
 import sentinel.db as sentinel_db
 from sentinel.db.engine import create_session_factory
-from sentinel.db.repository import TenantScopedRepository
+from sentinel.db.repository import tenant_scoped
 from sentinel.tenancy import DEFAULT_TENANT_ID
 
 MIGRATIONS_DIR = Path(sentinel_db.__file__).parent / "migrations"
@@ -131,6 +132,16 @@ async def db_session(migrated_async_engine: AsyncEngine) -> AsyncIterator[AsyncS
 
     factory = create_session_factory(migrated_async_engine)
     async with factory() as session:
+        # Bind app.tenant_id at SESSION level (is_local=false) so it survives the
+        # frequent commits these tests do — RLS (migration 0006) is fail-closed,
+        # so raw db_session reads/writes of tenant-scoped tables would otherwise
+        # error. Production paths use tenant_scoped()'s SET LOCAL instead; the
+        # dedicated RLS tier sets the tenant explicitly per connection.
+        await session.execute(
+            text("SELECT set_config('app.tenant_id', :tid, false)"),
+            {"tid": str(DEFAULT_TENANT_ID)},
+        )
+        await session.commit()
         yield session
 
 
@@ -149,8 +160,7 @@ async def incident(
 ) -> tuple[UUID, UUID]:
     """Create an incident (child rows FK to it) and return
     ``(incident_id, correlation_id)``."""
-    async with session_factory() as session, session.begin():
-        repo = TenantScopedRepository(session, DEFAULT_TENANT_ID)
+    async with tenant_scoped(session_factory, DEFAULT_TENANT_ID) as (_session, repo):
         row = await repo.add_incident(
             correlation_id=uuid4(),
             status="investigating",

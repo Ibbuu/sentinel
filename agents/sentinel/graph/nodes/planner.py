@@ -13,7 +13,7 @@ from typing import Any
 from langchain_core.language_models import BaseChatModel
 from langchain_core.messages import AnyMessage, HumanMessage, SystemMessage
 
-from sentinel.db.repository import TenantScopedRepository
+from sentinel.db.repository import tenant_scoped
 from sentinel.events.catalog import EventType, build_event
 from sentinel.events.outbox import emit
 from sentinel.graph.context import incident_focus
@@ -109,8 +109,7 @@ async def planner(state: IncidentState, deps: ReadOnlyNodeDeps) -> dict[str, Any
     steps = await generate_plan(deps.chat_model, incident_focus(trigger), tool_names)
 
     incident_id = state["incident_id"]
-    async with deps.session_factory() as session, session.begin():
-        repo = TenantScopedRepository(session, deps.tenant_id)
+    async with tenant_scoped(deps.session_factory, deps.tenant_id) as (session, repo):
         plan_row = await repo.add_plan(incident_id=incident_id, steps={"steps": steps})
         plan_id = plan_row.id
         event = build_event(

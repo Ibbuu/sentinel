@@ -7,18 +7,21 @@ then deleted; the FK cascade drops their delivery rows. Idempotent on
 restart: the S3 write uses a deterministic key (overwrite-safe), and a crash
 before the DELETE commits just means the next run re-archives and deletes.
 
-Like the relay, this is a **system worker** that spans all tenants, so it
-queries the ``events`` table directly rather than through the tenant-scoped
-repository — the same deliberate, documented exception to the repository rule
-(design §2, ADR 0004 §1).
+Like the relay, this is a **system worker** rather than a repository query.
+Under SHIC (ADR 0015) a deployment holds one tenant, so it binds
+``app.tenant_id`` to that tenant before touching ``events`` — satisfying the
+fail-closed row-level security from migration 0006 (ADR 0017 §5). The
+``tenant_id`` argument is the seam a future multi-tenant (SAIC) run would
+iterate over.
 """
 
 import asyncio
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import Any, Protocol
+from uuid import UUID
 
-from sqlalchemy import select
+from sqlalchemy import select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from sentinel.db.models import Event as EventRow
@@ -71,6 +74,7 @@ class RetentionStats:
 async def archive_old_events(
     session: AsyncSession,
     archiver: Archiver,
+    tenant_id: UUID,
     *,
     now: datetime | None = None,
     retention_days: int = RETENTION_DAYS,
@@ -79,11 +83,18 @@ async def archive_old_events(
     """Archive-then-delete events older than ``retention_days``.
 
     Archive failures propagate (the caller's transaction rolls back, leaving
-    rows for the next run) — deletes never outrun a successful archive.
+    rows for the next run) — deletes never outrun a successful archive. Binds
+    ``app.tenant_id`` for row-level security (ADR 0017 §5) as its first
+    statement, so it runs inside the caller's transaction.
     """
 
     now = now or utcnow()
     cutoff = now - timedelta(days=retention_days)
+
+    await session.execute(
+        text("SELECT set_config('app.tenant_id', :tid, true)"),
+        {"tid": str(tenant_id)},
+    )
 
     stmt = (
         select(EventRow)

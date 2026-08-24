@@ -24,7 +24,7 @@ from sentinel.api.schemas import (
     RemediationOut,
     VerificationOut,
 )
-from sentinel.db.repository import TenantScopedRepository
+from sentinel.db.repository import tenant_scoped
 
 router = APIRouter(prefix="/incidents", tags=["incidents"])
 
@@ -76,8 +76,7 @@ async def create_attachment(
     settings: SettingsDep,
     _operator: OperatorDep,
 ) -> AttachmentResponse:
-    async with runtime.session_factory() as session, session.begin():
-        repo = TenantScopedRepository(session, runtime.tenant_id)
+    async with tenant_scoped(runtime.session_factory, runtime.tenant_id) as (session, repo):
         report = await repo.get_manual_report(incident_id)
         if report is None:
             raise HTTPException(

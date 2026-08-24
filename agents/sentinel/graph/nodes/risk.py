@@ -24,7 +24,7 @@ from langgraph.types import interrupt
 from pydantic import BaseModel, Field, ValidationError
 
 from sentinel.db.models import Approval
-from sentinel.db.repository import TenantScopedRepository
+from sentinel.db.repository import tenant_scoped
 from sentinel.events.catalog import EventType, build_event
 from sentinel.events.outbox import emit
 from sentinel.graph.checks import VerificationCheck
@@ -227,8 +227,7 @@ async def _evidence_texts(deps: ReadOnlyNodeDeps, incident_id: UUID) -> tuple[st
     how a nonexistent 'ghostservice' slipped past the guard. We ground only
     against what the cluster actually returned. The graph state carries only
     pointers; the bodies are loaded from the DB here."""
-    async with deps.session_factory() as session:
-        repo = TenantScopedRepository(session, deps.tenant_id)
+    async with tenant_scoped(deps.session_factory, deps.tenant_id) as (session, repo):
         rows = await repo.list_evidence(incident_id)
     if not rows:
         return "(no evidence was collected)", ""
@@ -331,8 +330,7 @@ async def assess_risk(
 async def _prior_attempts_note(deps: ReadOnlyNodeDeps, incident_id: UUID) -> str:
     """Summarise remediations already tried on this incident so the loop proposes
     something new rather than repeating a failed action (ADR 0012)."""
-    async with deps.session_factory() as session:
-        repo = TenantScopedRepository(session, deps.tenant_id)
+    async with tenant_scoped(deps.session_factory, deps.tenant_id) as (session, repo):
         rows = await repo.list_remediations(incident_id)
     if not rows:
         return ""
@@ -368,8 +366,7 @@ async def risk(state: IncidentState, deps: ReadOnlyNodeDeps) -> dict[str, Any]:
     correlation_id = state["correlation_id"]
     recommendation: str | None = None
 
-    async with deps.session_factory() as session, session.begin():
-        repo = TenantScopedRepository(session, deps.tenant_id)
+    async with tenant_scoped(deps.session_factory, deps.tenant_id) as (session, repo):
         existing = await repo.pending_approval(incident_id)
 
         if existing is None:
@@ -466,8 +463,7 @@ async def risk(state: IncidentState, deps: ReadOnlyNodeDeps) -> dict[str, Any]:
     decided_by = str(decision.get("decided_by", "operator"))
     notes = decision.get("notes")
 
-    async with deps.session_factory() as session, session.begin():
-        repo = TenantScopedRepository(session, deps.tenant_id)
+    async with tenant_scoped(deps.session_factory, deps.tenant_id) as (session, repo):
         await repo.decide_approval(
             approval_id=approval_id, decision=verdict, decided_by=decided_by, notes=notes
         )
