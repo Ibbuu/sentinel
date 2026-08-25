@@ -42,11 +42,18 @@ silently absorbs scope and never ships). Each sub-floor carries its own estimate
 
 #### P0a — Multi-customer safety floor *(~4–6 weeks)*
 Below this floor a second customer is unsafe.
-- **Authentication & authorization**: OIDC/SSO, user management, operator RBAC.
-  Replace the `X-Sentinel-Operator` stub and the shared webhook token.
-- **Enforced multi-tenancy**: `tenant_id` enforced via **row-level security**,
-  user→tenant mapping, **per-tenant cluster credentials**, and **per-tenant
-  secret scoping** — no shared defaults.
+- **Authentication & authorization**: OIDC/SSO (Google / Okta / Azure AD /
+  generic) with three-role operator RBAC (viewer / operator / admin) from group
+  claims. Replaces the `X-Sentinel-Operator` stub. The alert webhook keeps its
+  shared bearer token (ADR 0008).
+- **Enforced multi-tenancy**: `tenant_id` enforced at the database via **row-level
+  security** (FORCE + fail-closed). Under SHIC (ADR 0015) the tenant is a
+  **per-deployment config value** (`SENTINEL_TENANT_ID`), not a per-request
+  user→tenant lookup; there is no per-tenant credential vault to build (it
+  dissolves under SHIC).
+
+**Progress:** OIDC auth + RBAC and RLS multi-tenancy have **landed** (ADR 0017;
+migration 0006). Remaining in P0a: the `sentinel login` CLI flow + `doctor`.
 
 #### P0b — Operational floor *(~4–6 weeks)*
 Below this floor we cannot operate it as a service.

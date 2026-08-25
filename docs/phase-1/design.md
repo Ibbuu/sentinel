@@ -7,7 +7,9 @@ to describe the system **as built**, with those advancements folded in.
 **Scope owner:** ADRs 0001, 0003, 0004, 0005, 0006, 0008, 0009 landed; the
 Phase-1 build then produced ADRs 0010 (config-selectable LLM provider),
 0011 (agent grounding), 0012 (production hardening from fault testing),
-0013 (intelligent remediation).
+0013 (intelligent remediation); the product pivot + P0a (product foundation)
+added 0014 (pivot + North Star), 0015 (SHIC deployment), 0016 (mid-market
+segment), 0017 (auth + tenancy).
 **Estimated duration:** 3 weeks (10-15 hrs/week) or 8-10 working days full-time.
 
 > **What changed from the original contract (read before trusting old memory of
@@ -20,6 +22,12 @@ Phase-1 build then produced ADRs 0010 (config-selectable LLM provider),
 > billing was blocked; ADR 0010) and the write RBAC is **broadened to SRE scope**
 > (ADR 0013) — both accepted decisions. **Operational memory is NOT in Phase 1**
 > (it is Phase 4: Memory agent + Postgres MCP + pgvector RAG).
+>
+> **P0a (product foundation) additions, landed on top of the Phase-1 build:**
+> enforced multi-tenancy via Postgres **row-level security** (FORCE + fail-closed,
+> migration 0006) bound through the `tenant_scoped` helper; and **real OIDC bearer
+> authentication with viewer/operator/admin RBAC** (ADR 0017), replacing the
+> `X-Sentinel-Operator` header stub. See §7 (auth) and §6.2/§8 (RLS + its tier).
 
 This document is the implementation contract for Phase 1. Sections 3 through 7
 describe the authoritative node contracts as built.
@@ -75,7 +83,9 @@ These are named so nobody re-invents them mid-phase:
 - No PagerDuty, Opsgenie, Jira, ServiceNow, Statuspage, Grafana alerting,
   or Datadog. That's Phase 5.5.
 - No dashboard. CLI only. Phase 7 is Phase 7.
-- No real auth. `X-Sentinel-Operator` header is a stub per ADR 0006 §4.
+- No real auth *in the original Phase 1* — the `X-Sentinel-Operator` header was
+  a stub (ADR 0006 §4). **Superseded in P0a:** operator auth is now real OIDC
+  bearer tokens with viewer/operator/admin RBAC (ADR 0017); see §7.
 - No LangSmith tracing wired to a real project (LangSmith is enabled from
   Phase 0 by env vars — no new work here, just don't remove it).
 - No Terraform for Postgres/Redis yet. Postgres runs on RDS provisioned
@@ -574,22 +584,25 @@ resolution is deployment-scoped rather than per-request (ADR 0017 §4).
 ## 7. API endpoints
 
 Route table. Request/response shapes are pydantic models in
-`api/routes/*.py`. Operator routes (incidents, approvals) require the
-`X-Sentinel-Operator` header in Phase 1; the `/alerts/*` machine webhook
-authenticates with a shared bearer token instead (ADR 0008). Health is open.
+`api/routes/*.py`. Operator routes (incidents, approvals) require an **OIDC
+bearer token** (ADR 0017): every one needs at least the `viewer` role, and
+write routes additionally require `operator`. A valid token with no matching
+role is `403`; a missing/invalid token is `401`. The `/alerts/*` machine
+webhook authenticates with a shared bearer token instead (ADR 0008); health is
+open.
 
-| Method | Path | Purpose |
-|---|---|---|
-| `POST` | `/alerts/alertmanager` | Alertmanager webhook receiver |
-| `POST` | `/incidents` | Create a manual incident |
-| `POST` | `/incidents/{id}/attachments` | Get presigned S3 URL for upload |
-| `GET`  | `/incidents` | List incidents (filterable) |
-| `GET`  | `/incidents/{id}` | Get one, with linked children |
-| `GET`  | `/approvals` | List pending approvals |
-| `GET`  | `/approvals/{id}` | Get one, with incident context |
-| `POST` | `/approvals/{id}/decide` | Record decision, resume graph |
-| `GET`  | `/healthz` | Liveness (returns 200 always if the process is up) |
-| `GET`  | `/readyz` | Readiness (DB + K8s MCP reachable) |
+| Method | Path | Purpose | Auth |
+|---|---|---|---|
+| `POST` | `/alerts/alertmanager` | Alertmanager webhook receiver | webhook token |
+| `POST` | `/incidents` | Create a manual incident | operator |
+| `POST` | `/incidents/{id}/attachments` | Get presigned S3 URL for upload | operator |
+| `GET`  | `/incidents` | List incidents (filterable) | viewer |
+| `GET`  | `/incidents/{id}` | Get one, with linked children | viewer |
+| `GET`  | `/approvals` | List pending approvals | viewer |
+| `GET`  | `/approvals/{id}` | Get one, with incident context | viewer |
+| `POST` | `/approvals/{id}/decide` | Record decision, resume graph | operator |
+| `GET`  | `/healthz` | Liveness (returns 200 always if the process is up) | open |
+| `GET`  | `/readyz` | Readiness (DB + K8s MCP reachable) | open |
 
 `/healthz` and `/readyz` are separate on purpose — Kubernetes needs to
 distinguish "process is up" from "process is ready to serve." The

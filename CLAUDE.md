@@ -37,6 +37,15 @@ phases:** operational memory (Phase 4 — Memory agent + Postgres MCP + pgvector
 RAG; the interim table was removed), Monitoring/Logging for application-runtime
 failures (Phase 2). See `docs/phase-1/design.md` (updated to match the build).
 
+**Now: P0a — product foundation** (this is a real product, not a demo; see
+`docs/NORTH_STAR.md` + `docs/product-roadmap.md`, ADR 0014). Deployment is
+**SHIC** — one deployment = one tenant (ADR 0015), segment mid-market (ADR
+0016). Landed: **enforced multi-tenancy** via Postgres RLS (FORCE + fail-closed,
+migration 0006) through the `tenant_scoped` helper, and **real OIDC bearer auth
++ viewer/operator/admin RBAC** (ADR 0017), replacing the `X-Sentinel-Operator`
+stub. In progress: the CLI login flow (`sentinel login`) + `doctor` — until it
+lands, the CLI and the e2e driver still send the old header and get 401.
+
 ## Repo layout
 
 ```
