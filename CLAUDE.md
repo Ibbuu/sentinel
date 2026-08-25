@@ -58,14 +58,16 @@ cd agents
 ruff check .
 ruff format --check .
 mypy phase0_raw_tool_calling phase0_first_langgraph_agent sentinel
-pytest    # offline tier; the default marker filter excludes integration/e2e/eval
+pytest    # offline tier; the default marker filter excludes integration/rls/e2e/eval
 ```
 
 A bare `pytest` runs the **offline tier only** because `pyproject.toml`'s
-`addopts` applies `-m 'not integration and not e2e and not eval'` by default.
+`addopts` applies `-m 'not integration and not e2e and not eval and not rls'` by default.
 The other tiers are opt-in: `pytest -m integration` (real Postgres via
-testcontainers, needs Docker), `pytest -m e2e` (live EKS + LLM, costs money),
-`pytest -m eval` (LLM quality eval). The offline and integration tiers run in CI.
+testcontainers, needs Docker), `pytest -m rls` (real Postgres via
+testcontainers, needs Docker; proves tenant isolation at the database
+per ADR 0017), `pytest -m e2e` (live EKS + LLM, costs money),
+`pytest -m eval` (LLM quality eval). The offline, integration, and rls tiers run in CI.
 
 **Terraform (`infra/aws/`):**
 ```bash

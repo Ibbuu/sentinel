@@ -1,4 +1,4 @@
-"""FastAPI dependencies: operator identity, the runtime, and a scoped repo."""
+"""FastAPI dependencies: operator authentication + RBAC, the runtime, a scoped repo."""
 
 import secrets
 from collections.abc import AsyncIterator
@@ -6,16 +6,66 @@ from typing import Annotated
 
 from fastapi import Depends, Header, HTTPException, Request, status
 
+from sentinel.api.auth import OidcValidator, Principal, Role, TokenInvalid
 from sentinel.api.runtime import IncidentRuntime
 from sentinel.config import Settings
 from sentinel.db.repository import TenantScopedRepository, tenant_scoped
 
 
-async def operator(x_sentinel_operator: Annotated[str, Header()]) -> str:
-    """Every non-health route requires ``X-Sentinel-Operator`` in Phase 1
-    (design §7). FastAPI returns 422 if the header is absent. The value lands
-    in ``decided_by`` / ``reported_by`` for audit — real OIDC is Phase 7."""
-    return x_sentinel_operator
+def get_oidc_validator(request: Request) -> OidcValidator | None:
+    validator: OidcValidator | None = request.app.state.oidc_validator
+    return validator
+
+
+async def authenticated_principal(
+    request: Request, authorization: Annotated[str | None, Header()] = None
+) -> Principal:
+    """Validate the ``Authorization: Bearer <token>`` OIDC token and return the
+    authenticated principal (ADR 0017 §1). Fails closed: no validator configured
+    → 503; missing/invalid token → 401. Authorization (role) is a separate step
+    (:func:`require_viewer` / ``require_operator`` / ``require_admin``)."""
+    validator = get_oidc_validator(request)
+    if validator is None:
+        raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, "OIDC auth is not configured")
+    scheme, _, token = (authorization or "").partition(" ")
+    if scheme.lower() != "bearer" or not token:
+        raise HTTPException(
+            status.HTTP_401_UNAUTHORIZED,
+            "missing bearer token",
+            headers={"WWW-Authenticate": "Bearer"},
+        )
+    try:
+        return await validator.principal(token)
+    except TokenInvalid as exc:
+        raise HTTPException(
+            status.HTTP_401_UNAUTHORIZED,
+            f"invalid token: {exc}",
+            headers={"WWW-Authenticate": "Bearer"},
+        ) from None
+
+
+def _check_role(principal: Principal, min_role: Role) -> Principal:
+    if principal.role is None or principal.role < min_role:
+        raise HTTPException(status.HTTP_403_FORBIDDEN, f"requires the '{min_role.name}' role")
+    return principal
+
+
+async def require_viewer(
+    principal: Annotated[Principal, Depends(authenticated_principal)],
+) -> Principal:
+    return _check_role(principal, Role.viewer)
+
+
+async def require_operator(
+    principal: Annotated[Principal, Depends(authenticated_principal)],
+) -> Principal:
+    return _check_role(principal, Role.operator)
+
+
+async def require_admin(
+    principal: Annotated[Principal, Depends(authenticated_principal)],
+) -> Principal:
+    return _check_role(principal, Role.admin)
 
 
 def get_runtime(request: Request) -> IncidentRuntime:
@@ -55,7 +105,9 @@ async def get_repo(
         yield repo
 
 
-OperatorDep = Annotated[str, Depends(operator)]
+ViewerDep = Annotated[Principal, Depends(require_viewer)]
+OperatorDep = Annotated[Principal, Depends(require_operator)]
+AdminDep = Annotated[Principal, Depends(require_admin)]
 RuntimeDep = Annotated[IncidentRuntime, Depends(get_runtime)]
 RepoDep = Annotated[TenantScopedRepository, Depends(get_repo)]
 SettingsDep = Annotated[Settings, Depends(get_app_settings)]

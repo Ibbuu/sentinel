@@ -53,7 +53,7 @@ async def decide(
 ) -> dict[str, str]:
     try:
         incident_id = await runtime.decide(
-            approval_id, decision=body.decision, decided_by=operator, notes=body.notes
+            approval_id, decision=body.decision, decided_by=operator.identity, notes=body.notes
         )
     except ApprovalNotFound:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "approval not found") from None

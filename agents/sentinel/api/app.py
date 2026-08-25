@@ -12,7 +12,8 @@ from contextlib import AbstractAsyncContextManager, asynccontextmanager
 
 from fastapi import Depends, FastAPI
 
-from sentinel.api.dependencies import alert_webhook_auth, operator
+from sentinel.api.auth import OidcValidator
+from sentinel.api.dependencies import alert_webhook_auth, require_viewer
 from sentinel.api.routes import alerts, approvals, health, incidents
 from sentinel.api.runtime import IncidentRuntime, build_runtime
 from sentinel.config import Settings, get_settings
@@ -37,11 +38,16 @@ def create_app(
                 app.state.ready = False
 
     app = FastAPI(title="Project Sentinel", version="1.0.0", lifespan=lifespan)
-    # Operator routes require X-Sentinel-Operator (design §7); the machine
-    # webhook uses a shared bearer token instead (ADR 0008); health is open.
-    operator_auth = [Depends(operator)]
+    # The OIDC validator (ADR 0017): built once from settings, read by the auth
+    # dependency. None when OIDC is unconfigured → operator routes fail closed.
+    app.state.oidc_validator = OidcValidator.from_settings(resolved)
+    # Operator routes require an OIDC bearer token; every one needs at least the
+    # viewer role, and write routes additionally require operator (per route).
+    # The machine webhook uses a shared bearer token instead (ADR 0008); health
+    # is open.
+    viewer_auth = [Depends(require_viewer)]
     app.include_router(health.router)
     app.include_router(alerts.router, prefix="/v1", dependencies=[Depends(alert_webhook_auth)])
-    app.include_router(incidents.router, prefix="/v1", dependencies=operator_auth)
-    app.include_router(approvals.router, prefix="/v1", dependencies=operator_auth)
+    app.include_router(incidents.router, prefix="/v1", dependencies=viewer_auth)
+    app.include_router(approvals.router, prefix="/v1", dependencies=viewer_auth)
     return app

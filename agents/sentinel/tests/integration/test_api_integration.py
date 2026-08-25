@@ -6,18 +6,23 @@ walking skeleton: POST an alert → the run pauses at the approval interrupt →
 GET the pending approval → decide → the run resumes → the incident closes.
 """
 
+import time
 from collections.abc import AsyncIterator, Callable, Sequence
 from contextlib import asynccontextmanager
 from typing import Any
+from uuid import uuid4
 
 import httpx
 import pytest
+from joserfc import jwt
+from joserfc.jwk import KeySet, RSAKey
 from langchain_core.messages import BaseMessage
 from langchain_core.tools import BaseTool
 from langgraph.checkpoint.memory import InMemorySaver
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from sentinel.api.app import create_app
+from sentinel.api.auth import OidcValidator, Role
 from sentinel.api.runtime import IncidentRuntime
 from sentinel.api.startup import resume_scan
 from sentinel.config import Settings
@@ -33,7 +38,42 @@ from sentinel.tests.integration.test_full_graph_integration import (
 
 pytestmark = pytest.mark.integration
 
-_OPERATOR = {"X-Sentinel-Operator": "alice"}
+# A real OIDC validator with an injected test JWKS, and helpers to mint real
+# signed bearer tokens — so the API's actual auth path (ADR 0017) is exercised,
+# not stubbed. The signing key is the injected key set, so validation succeeds
+# offline with no IdP.
+_ISS = "https://issuer.test"
+_AUD = "sentinel"
+_SIGNING_KEY = RSAKey.generate_key(2048, parameters={"kid": "test-key"})
+
+
+def _test_validator() -> OidcValidator:
+    return OidcValidator(
+        issuer=_ISS,
+        audience=_AUD,
+        groups_claim="groups",
+        group_roles={"sentinel-viewers": Role.viewer, "sentinel-ops": Role.operator},
+        key_set=KeySet([_SIGNING_KEY]),
+    )
+
+
+def _bearer(*, groups: list[str], email: str = "alice@sentinel.test") -> dict[str, str]:
+    token = jwt.encode(
+        {"alg": "RS256", "kid": _SIGNING_KEY.kid},
+        {
+            "iss": _ISS,
+            "aud": _AUD,
+            "sub": "u-alice",
+            "email": email,
+            "groups": groups,
+            "exp": int(time.time()) + 300,
+        },
+        _SIGNING_KEY,
+    )
+    return {"Authorization": f"Bearer {token}"}
+
+
+_OPERATOR = _bearer(groups=["sentinel-ops"])  # the default authenticated client acts as operator
 _ALERT = {
     "alerts": [
         {
@@ -91,6 +131,9 @@ async def _app_client(
             await runtime.aclose()
 
     app = create_app(settings=_settings(), runtime_factory=runtime_factory)
+    # _settings() configures no issuer, so create_app leaves the validator None;
+    # inject a real one backed by the test JWKS so the auth path runs for real.
+    app.state.oidc_validator = _test_validator()
     async with app.router.lifespan_context(app):
         transport = httpx.ASGITransport(app=app)
         async with httpx.AsyncClient(
@@ -182,15 +225,30 @@ async def test_auth_gates(
         async with httpx.AsyncClient(
             transport=httpx.ASGITransport(app=app), base_url="http://test"
         ) as bare:
-            # Operator routes: no operator header → 422.
-            assert (await bare.get("/v1/approvals")).status_code == 422
-            # Machine webhook: no bearer token → 401 (ADR 0008), not 422.
+            # Operator routes: no bearer token → 401 (OIDC, ADR 0017).
+            assert (await bare.get("/v1/approvals")).status_code == 401
+            # An invalid/garbage bearer token → 401.
+            assert (
+                await bare.get("/v1/approvals", headers={"Authorization": "Bearer nope"})
+            ).status_code == 401
+            # Machine webhook: no bearer token → 401 (ADR 0008).
             assert (await bare.post("/v1/alerts/alertmanager", json=_ALERT)).status_code == 401
-            # Wrong token → 401.
             wrong = await bare.post(
                 "/v1/alerts/alertmanager", json=_ALERT, headers={"Authorization": "Bearer nope"}
             )
             assert wrong.status_code == 401
+
+        # RBAC: a viewer can read but not perform an operator action (→ 403).
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app),
+            base_url="http://test",
+            headers=_bearer(groups=["sentinel-viewers"]),
+        ) as viewer:
+            assert (await viewer.get("/v1/approvals")).status_code == 200
+            forbidden = await viewer.post(
+                f"/v1/approvals/{uuid4()}/decide", json={"decision": "approved"}
+            )
+            assert forbidden.status_code == 403
 
         # Health endpoints need no auth.
         assert (await client.get("/healthz")).status_code == 200

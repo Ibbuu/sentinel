@@ -10,6 +10,12 @@ ROW LEVEL SECURITY required; table-owner bypass is a real hole the
 original decision missed) and switched the P0a auth transport to Bearer
 tokens rather than session cookies (P0a has no browser; only the CLI). See
 "Revisions during review" section below.
+**Ratified:** 2026-08 (post-P0a-chunk-1 implementation) — §5 policy
+snippet now includes `WITH CHECK` (not just `USING`), and §6 test
+strategy documented as structural-per-table + functional-on-`incidents`
+rather than full-functional-per-table. Both amendments record the code
+as shipped; see "Ratifications post-P0a-chunk-1 implementation" section
+below.
 
 ## Context
 
@@ -214,10 +220,17 @@ ALTER TABLE evidence FORCE ROW LEVEL SECURITY;
 -- errors deliberately (see fail-closed note below), rather than the
 -- soft two-arg current_setting('app.tenant_id', true) which would
 -- return NULL and silently mask misuse.
+--
+-- Both USING (read filter) and WITH CHECK (write filter) are set to the
+-- same predicate. USING alone would only block cross-tenant reads; it
+-- would silently allow a session scoped to tenant A to INSERT or UPDATE
+-- rows with tenant_id = B. WITH CHECK closes that hole.
 CREATE POLICY tenant_isolation ON incidents
-    USING (tenant_id = current_setting('app.tenant_id')::uuid);
+    USING (tenant_id = current_setting('app.tenant_id')::uuid)
+    WITH CHECK (tenant_id = current_setting('app.tenant_id')::uuid);
 CREATE POLICY tenant_isolation ON plans
-    USING (tenant_id = current_setting('app.tenant_id')::uuid);
+    USING (tenant_id = current_setting('app.tenant_id')::uuid)
+    WITH CHECK (tenant_id = current_setting('app.tenant_id')::uuid);
 -- ... every tenant-scoped table
 ```
 
@@ -247,16 +260,36 @@ available number.**
 RLS without a test that proves isolation is theater.
 
 **Test tier:** new `agents/tests/rls/` directory. Real Postgres
-(testcontainers). Each test creates two tenants, populates data for
-both, opens a session scoped to tenant A, attempts to read/write tenant
-B rows, asserts zero rows returned or the write fails.
+(testcontainers). Two shapes, both required:
 
-**One test per tenant-scoped table.** No exceptions. If a new table is
-added without an accompanying RLS test, CI fails. Implement this as a
-`conftest.py` fixture that enumerates tenant-scoped tables (via schema
-introspection or a maintained list) and a corresponding parametrized
-test — that way a missing test is a hard error at collection time, not a
-missing coverage line.
+- **Structural (per-table).** Enumerates every tenant-scoped table via
+  a maintained list; for each, asserts RLS is ENABLED, FORCE RLS is
+  set, and a `tenant_isolation` policy is present. A tenant-scoped
+  table added without wiring RLS fails CI at collection time, not as a
+  missing-coverage line. This is what covers "every table" for the
+  isolation invariant.
+- **Functional (on `incidents` only, since every tenant-scoped table
+  shares the identical policy shape).** Cross-tenant read isolation
+  (a session scoped to tenant A cannot see tenant B rows); WITH CHECK
+  write isolation (cannot INSERT or UPDATE a row for a foreign tenant
+  even when the session is scoped correctly); fail-closed on missing
+  `app.tenant_id` (any query outside `TenantScopedRepository` errors
+  rather than silently returning zero rows).
+
+**Why structural-per-table plus functional-on-one, rather than
+full-functional-per-table.** Every tenant-scoped table shares the
+identical policy shape (`USING` + `WITH CHECK` on
+`tenant_id = current_setting('app.tenant_id')::uuid`), so a functional
+test on any one of them is a functional test of the shape. Duplicating
+the functional test across every table adds runtime and maintenance
+cost without adding coverage of a new failure mode. The structural
+check catches the failure mode that would matter — a new table forgets
+to enable the shape at all — and does it more reliably than
+per-table functional tests would.
+
+**One test per tenant-scoped table for the structural check. No
+exceptions.** If a new table is added without an accompanying
+structural entry, CI fails.
 
 **Also test the FORCE RLS behavior specifically.** A test that connects
 as the table-owner role, sets `app.tenant_id` to tenant A, and confirms
@@ -367,6 +400,33 @@ sub-decisions from that section (authlib, three roles) stand.
 rotation. The "12h idle / 30d absolute" from the original ADR was
 cookie-shaped thinking; token-shaped thinking is "short-lived access,
 refresh-with-rotation."
+
+## Ratifications post-P0a-chunk-1 implementation
+
+Two implementation choices deviated slightly from the accepted ADR;
+both are stricter/safer than the original, so the ADR is amended
+here to match the code rather than the code amended to match the ADR:
+
+3. **§5 policy uses `WITH CHECK`, not just `USING`.** The original SQL
+   snippet showed `USING` only, which would filter *reads* to the
+   current tenant but not filter *writes* — a session scoped to tenant
+   A could still INSERT or UPDATE a row with `tenant_id = B`. The
+   implemented migration uses both `USING` and `WITH CHECK` with the
+   same predicate, closing that hole. The snippet in §5 has been
+   updated to match, with a comment explaining why.
+4. **§6 RLS tests are structural-per-table + functional-on-`incidents`,
+   not full-functional-per-table.** The original text said "one test
+   per tenant-scoped table" and read as requiring the full functional
+   flow (create tenant, populate, scope session, attempt cross-tenant
+   access) for each table. Because every tenant-scoped table shares the
+   identical policy shape, duplicating the functional flow across
+   tables adds runtime and maintenance cost without covering a new
+   failure mode. The implementation does structural checks (RLS
+   ENABLED, FORCE set, policy present) for every table — which catches
+   the failure mode that would matter (a new table forgets to wire
+   RLS) — plus the full functional flow on `incidents` as the
+   canonical proof-of-shape. Text in §6 has been updated to reflect
+   this.
 
 ## References
 

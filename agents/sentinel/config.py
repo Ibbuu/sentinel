@@ -106,6 +106,21 @@ class Settings(BaseSettings):
     )
     openai_model: str = "gpt-4o"
 
+    # --- Auth: OIDC + operator RBAC (ADR 0017 §1-2) ------------------------
+    # Operators authenticate with an OIDC Bearer token (Google / Okta / Azure AD
+    # / generic). The API validates it against the issuer's JWKS (aud + iss +
+    # exp). Group claims map to the three roles; a user gets the HIGHEST role any
+    # of their groups grants. Helm sets these; an unset issuer means OIDC is not
+    # configured and operator routes fail closed. Group lists are JSON arrays in
+    # the env, e.g. SENTINEL_OIDC_OPERATOR_GROUPS='["platform-oncall"]'.
+    oidc_issuer: str | None = None
+    oidc_client_id: str | None = None
+    oidc_audience: str | None = None  # the aud claim to require; falls back to client_id
+    oidc_groups_claim: str = "groups"
+    oidc_admin_groups: list[str] = Field(default_factory=list)
+    oidc_operator_groups: list[str] = Field(default_factory=list)
+    oidc_viewer_groups: list[str] = Field(default_factory=list)
+
     # --- Logging ------------------------------------------------------------
     log_level: str = "INFO"
 

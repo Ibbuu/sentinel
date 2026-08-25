@@ -33,7 +33,7 @@ router = APIRouter(prefix="/incidents", tags=["incidents"])
 async def create_incident(
     body: ManualReportRequest, runtime: RuntimeDep, operator: OperatorDep
 ) -> IngestResponse:
-    payload = {**body.model_dump(), "reported_by": operator}
+    payload = {**body.model_dump(), "reported_by": operator.identity}
     result = await runtime.ingest_manual(payload)
     return IngestResponse(incident_id=result.incident_id, deduped=result.deduped)
 

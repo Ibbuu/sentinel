@@ -533,16 +533,22 @@ Multi-AZ, Postgres parameter tuning, read replicas — Phase 8 hardening.
 ### 6.2 Migrations
 
 Applied via Alembic; each is a `.py` that executes a sibling `.sql`
-statement-by-statement. The Phase-1 schema landed as five migrations (each
-gap from ADR 0004 became a new ADR + migration, as intended):
+statement-by-statement. Phase-1 landed four migrations (each gap from ADR
+0004 became a new ADR + migration, as intended); a fifth is the first
+P0a migration, called out here so the migration story reads
+end-to-end even though it's not Phase-1 scope:
 
 - `0001_phase1_core` — the ADR 0004 schema (as amended for manual incidents).
 - `0002_event_deliveries` — per-subscriber outbox delivery tracking.
 - `0003_verification_jsonb` — `approvals.verification` as JSONB.
 - `0004_dedup_and_resumeable` — ingestion dedup fingerprint +
   `approvals.resumeable`.
+- `0006_rls` — **P0a** row-level security: ENABLE + **FORCE** ROW LEVEL
+  SECURITY + `tenant_isolation` policy (USING **and** WITH CHECK) on every
+  tenant-scoped table; fail-closed `app.tenant_id` (ADR 0017 §5). Not
+  Phase-1; the first P0a migration.
 
-`0004` is head. (An interim `0005_incident_memory` was built and then removed:
+`0006` is head. (An interim `0005_incident_memory` was built and then removed:
 operational memory belongs to Phase 4, done the architecture's way — a Memory
 agent through a Postgres MCP server with pgvector RAG — not a hand-rolled table.)
 
@@ -594,26 +600,54 @@ distinction matters during the resume-interrupted-threads startup phase
 
 ## 8. Testing strategy
 
-Three tiers. All three run in CI.
+Five tiers. Unit, integration, and rls run in CI on every PR; e2e and
+eval are opt-in.
 
 **Unit tests** (`agents/tests/unit/`): every module. Mock every network
 call. Runtime under 30s for the whole suite. This is where node
 contracts get proved: a fake state → run the node → assert the state
 change and the emitted events.
 
-**Integration tests** (`agents/tests/integration/`): real Postgres via
-testcontainers. Real ingesters, real outbox relay, real event dispatch.
-Mocked LLM (`FakeMessagesListChatModel` from the Phase 0 tests) and
-mocked K8s MCP. Runtime under 3 minutes for the whole suite. This is
-where "the graph actually runs end to end with real DB state" gets
-proved.
+**Integration tests** (`agents/tests/integration/`): tagged
+`@pytest.mark.integration`, run with `pytest -m integration`. Real
+Postgres via testcontainers (needs Docker). Real ingesters, real
+outbox relay, real event dispatch. Mocked LLM
+(`FakeMessagesListChatModel` from the Phase 0 tests) and mocked K8s
+MCP. Runtime under 3 minutes for the whole suite. This is where "the
+graph actually runs end to end with real DB state" gets proved.
 
-**E2E tests** (`agents/tests/e2e/`): tagged `@pytest.mark.e2e`, opt-in
-(`pytest -m e2e`), not in the default CI job. Talks to a real EKS
-cluster and the configured LLM provider (ADR 0010, default OpenAI). This is
-the tier that runs the acceptance-criteria scenario in section 9. Not run on
-every PR — it costs money and needs credentials. Run as a nightly job or
-manually before merging a big change.
+**RLS tests** (`agents/tests/rls/`): tagged `@pytest.mark.rls`, run
+with `pytest -m rls`. Real Postgres via testcontainers (needs Docker).
+Proves tenant isolation at the database — the P0a defense-in-depth
+holds regardless of what the app-code does. Two shapes:
+
+- **Structural (per-table).** Enumerates every tenant-scoped table via
+  a maintained list; asserts each has RLS ENABLED, FORCE RLS set, and a
+  `tenant_isolation` policy present. Adding a tenant-scoped table
+  without wiring RLS is a hard failure at collection time, not a missing
+  coverage line.
+- **Functional (on `incidents`, since every tenant-scoped table shares
+  the identical policy shape).** Cross-tenant read isolation (session
+  scoped to tenant A cannot see tenant B rows); `WITH CHECK` write
+  isolation (cannot INSERT a row for a foreign tenant even when the
+  session is scoped correctly); fail-closed on missing `app.tenant_id`
+  (any query outside `TenantScopedRepository` errors rather than
+  silently returning zero rows). See ADR 0017 §6 for the reasoning
+  behind the structural + one-functional pattern rather than
+  full-functional-per-table.
+
+**E2E tests** (`agents/tests/e2e/`): tagged `@pytest.mark.e2e`, run
+with `pytest -m e2e`. Talks to a real EKS cluster and the configured
+LLM provider (ADR 0010, default OpenAI). This is the tier that runs the
+acceptance-criteria scenario in section 9. Not run on every PR — it
+costs money and needs credentials. Run as a nightly job or manually
+before merging a big change.
+
+**Eval tests** (`agents/tests/eval/`): tagged `@pytest.mark.eval`, run
+with `pytest -m eval`. Scores LLM output quality on a curated corpus
+(hypothesis quality, plan quality, RCA quality). Costs LLM tokens; not
+in CI. Foreshadows the regression eval harness (P1) that will gate
+every release.
 
 **Startup routine (interrupted-threads resume).** The
 `api/startup.py` routine, on FastAPI startup, scans the checkpointer for
