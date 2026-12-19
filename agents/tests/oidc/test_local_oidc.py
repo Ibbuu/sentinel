@@ -392,10 +392,12 @@ async def test_login_refresh_roles_and_logout(
         )
 
 
+@pytest.mark.parametrize("entry", ["prefilled", "manual"])
 def test_headless_device_login_against_keycloak(
     keycloak: str,
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
+    entry: str,
 ) -> None:
     monkeypatch.setenv("SENTINEL_OIDC_ISSUER", keycloak)
     monkeypatch.setenv("SENTINEL_OIDC_CLIENT_ID", "sentinel-cli")
@@ -428,8 +430,15 @@ def test_headless_device_login_against_keycloak(
 
         def approve() -> None:
             try:
-                with httpx.Client(follow_redirects=False, timeout=15) as client:
-                    page = client.get(uri, params={"user_code": code})
+                with httpx.Client(
+                    follow_redirects=False,
+                    timeout=15,
+                    headers={"Accept": "text/html,application/xhtml+xml"},
+                ) as client:
+                    if entry == "manual":
+                        page = client.get(uri)
+                    else:
+                        page = client.get(uri, params={"user_code": code})
                     for _ in range(12):
                         seen_pages.append((page.status_code, page.url.path))
                         if page.status_code >= 500:
@@ -493,4 +502,63 @@ def test_headless_device_login_against_keycloak(
     )
     principal = asyncio.run(validator.principal(tokens["access_token"]))
     assert principal.role == Role.operator
+    assert auth.logout()
+
+
+def test_headless_copy_paste_callback_against_keycloak(
+    keycloak: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("SENTINEL_OIDC_ISSUER", keycloak)
+    monkeypatch.setenv("SENTINEL_OIDC_CLIENT_ID", "sentinel-cli")
+    monkeypatch.setenv("SENTINEL_OIDC_SCOPE", "openid profile email")
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path))
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path))
+    monkeypatch.delenv("SENTINEL_OIDC_CLIENT_SECRET", raising=False)
+    monkeypatch.setattr(auth.webbrowser, "open", lambda url: False)
+    discovery = auth.oidc_discovery(keycloak)
+    discovery.pop("device_authorization_endpoint", None)
+    original_discovery = auth.oidc_discovery
+    monkeypatch.setattr(auth, "oidc_discovery", lambda issuer: discovery)
+    urls: list[str] = []
+
+    def show_url(message: str) -> None:
+        prefix = "Open this URL in a browser: "
+        assert message.startswith(prefix)
+        urls.append(message.removeprefix(prefix))
+
+    def copy_callback(prompt: str) -> str:
+        assert urls
+        with httpx.Client(follow_redirects=True, timeout=30) as client:
+            page = client.get(urls[0])
+            page.raise_for_status()
+            parser = _FormParser()
+            parser.feed(page.text)
+            assert parser.action
+            for cookie in client.cookies.jar:
+                if cookie.domain == "127.0.0.1":
+                    cookie.secure = False
+            response = client.post(
+                urljoin(str(page.url), parser.action),
+                data={"username": "operator", "password": "test-user-only"},
+                follow_redirects=False,
+            )
+            assert response.status_code in {302, 303}
+            callback = response.headers["location"]
+            assert urlparse(callback).path == "/callback"
+            return callback
+
+    monkeypatch.setattr("builtins.print", show_url)
+    monkeypatch.setattr("builtins.input", copy_callback)
+    result = CliRunner().invoke(cli_app, ["login"])
+    assert result.exit_code == 0, f"copy-paste login failed: {result.stderr} {result.exception}"
+    tokens = auth.TokenStore().load()
+    assert tokens and tokens.get("refresh_token")
+    validator = OidcValidator(
+        issuer=keycloak,
+        audience="sentinel-cli",
+        groups_claim="groups",
+        group_roles={"operators": Role.operator},
+    )
+    assert asyncio.run(validator.principal(tokens["access_token"])).role == Role.operator
+    monkeypatch.setattr(auth, "oidc_discovery", original_discovery)
     assert auth.logout()

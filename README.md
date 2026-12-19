@@ -61,20 +61,17 @@ or local save fails, logging in again may still be necessary.
 The local Keycloak compatibility test requires Docker and is opt-in:
 `cd agents` then `pytest -m oidc`. It creates disposable Keycloak and Postgres
 containers and exercises the real CLI and Sentinel API using test-only HTTP on
-loopback. It also exercises headless device authorization with Keycloak, using
-an HTTP test client and a prefilled verification URL. The API's incident
-runtime is replaced with a database-backed test runtime; the agent graph and
-live cluster are not exercised.
+loopback. It also exercises headless device authorization (manual code entry
+and a prefilled URL) and the copy-paste callback fallback with an HTTP test
+client. Manual device-code entry was additionally exercised in a browser
+against the local provider. The API's incident runtime is replaced with a
+database-backed test runtime; the agent graph and live cluster are not
+exercised.
 
 ### P0a verification still open
 
 - Verify login, refresh, revocation, group mapping, and headless behavior with
   the chosen real OIDC provider; other providers have not been validated.
-  The local Keycloak device test does not exercise manual code entry in a
-  real browser. An automated attempt to submit Keycloak's code-entry form
-  returned HTTP 401; determine whether this is a test-client limitation or a
-  provider/configuration issue. The copy-paste callback fallback has only
-  mocked coverage.
 - Once a deployment exists, verify the **actual application database role**
   is not a superuser, cannot bypass RLS (including through inherited roles),
   and is subject to the expected tenant policies. Local RLS tests use a
@@ -83,8 +80,8 @@ live cluster are not exercised.
 - Run the authenticated CLI and API against the actual deployment and tenant,
   including permission-denial and isolation checks, with explicit account and
   environment confirmation before accessing AWS.
-- Confirm the RLS CI step on GitHub. The local Keycloak test is opt-in and is
-  not currently a CI gate.
+- The RLS CI step has passed on GitHub. The local Keycloak test is opt-in and
+  is not currently a CI gate.
 
 ## The design record
 

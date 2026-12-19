@@ -57,7 +57,7 @@ and the CLI login and `doctor` flows are implemented. Local Postgres and
 Keycloak tests exercise isolation, login, refresh, authorization and logout;
 the local API test uses a test runtime rather than a live cluster. P0a remains
 open pending real-provider compatibility, deployed database-role and tenant
-verification, and confirmation of the GitHub RLS CI step. See the
+verification. The GitHub RLS CI step has passed. See the
 [P0a verification list](../README.md#p0a-verification-still-open) for details.
 
 #### P0b — Operational floor *(~4–6 weeks)*
