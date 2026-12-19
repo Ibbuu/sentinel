@@ -14,7 +14,7 @@ from fastapi import Depends, FastAPI
 
 from sentinel.api.auth import OidcValidator
 from sentinel.api.dependencies import alert_webhook_auth, require_viewer
-from sentinel.api.routes import alerts, approvals, health, incidents
+from sentinel.api.routes import alerts, approvals, health, identity, incidents
 from sentinel.api.runtime import IncidentRuntime, build_runtime
 from sentinel.config import Settings, get_settings
 
@@ -47,6 +47,7 @@ def create_app(
     # is open.
     viewer_auth = [Depends(require_viewer)]
     app.include_router(health.router)
+    app.include_router(identity.router, prefix="/v1")
     app.include_router(alerts.router, prefix="/v1", dependencies=[Depends(alert_webhook_auth)])
     app.include_router(incidents.router, prefix="/v1", dependencies=viewer_auth)
     app.include_router(approvals.router, prefix="/v1", dependencies=viewer_auth)

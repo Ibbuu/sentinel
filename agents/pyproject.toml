@@ -46,13 +46,14 @@ exclude = ["(^|/)tests/", "(^|/)migrations/"]
 [tool.pytest.ini_options]
 testpaths = ["tests", "sentinel/tests"]
 python_files = ["test_*.py"]
-# Exclude the integration tier by default so a bare `pytest` stays offline
-# (no Docker). The integration CI job overrides this with `-m integration`.
-addopts = "-ra --strict-markers -m 'not integration and not e2e and not eval and not rls'"
+# Exclude Docker and live-service tiers by default so a bare `pytest` stays offline.
+# CI explicitly selects the Postgres integration and RLS tiers; OIDC is opt-in.
+addopts = "-ra --strict-markers -m 'not integration and not e2e and not eval and not rls and not oidc'"
 asyncio_mode = "auto"
 markers = [
     "integration: requires Docker (testcontainers Postgres); excluded from the default run",
     "e2e: requires live EKS + real Anthropic (costs money); opt-in via -m e2e, never in CI",
     "eval: LLM quality eval against the configured provider (costs LLM tokens); opt-in via -m eval, never in CI",
     "rls: row-level-security isolation tests; real Postgres (testcontainers, needs Docker); runs in CI via -m rls (ADR 0017)",
+    "oidc: local OIDC provider tests; requires Docker and a Keycloak image",
 ]

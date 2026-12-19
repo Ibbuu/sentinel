@@ -40,6 +40,22 @@ TENANT_SCOPED_TABLES = [
 ]
 
 
+async def test_rls_connection_is_non_superuser_table_owner(rls_engine: AsyncEngine) -> None:
+    async with rls_engine.connect() as conn:
+        role = (
+            await conn.execute(
+                text(
+                    "SELECT r.rolsuper, r.rolbypassrls, c.relowner = r.oid AS owns_table "
+                    "FROM pg_roles r JOIN pg_class c ON c.oid = 'public.incidents'::regclass "
+                    "WHERE r.rolname = current_user"
+                )
+            )
+        ).one()
+    assert not role.rolsuper
+    assert not role.rolbypassrls
+    assert role.owns_table
+
+
 @pytest.mark.parametrize("table", TENANT_SCOPED_TABLES)
 async def test_table_has_forced_rls_and_isolation_policy(
     rls_engine: AsyncEngine, table: str

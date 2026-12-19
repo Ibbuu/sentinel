@@ -131,7 +131,9 @@ export SENTINEL_S3_BUCKET=$(cd infra/aws && terraform output -raw rca_bucket_nam
 export SENTINEL_ALERT_WEBHOOK_TOKEN="$(openssl rand -hex 24)"   # ADR 0008
 export SENTINEL_K8S_MCP_READONLY_URL="http://localhost:8080"
 export SENTINEL_K8S_MCP_WRITE_URL="http://localhost:8081"
-export SENTINEL_OPERATOR="you@example.com"
+export SENTINEL_OIDC_ISSUER="https://your-oidc-issuer.example"
+export SENTINEL_OIDC_CLIENT_ID="sentinel-cli"
+sentinel login
 # optional: export SENTINEL_SLACK_WEBHOOK_URL=... (set from Secrets Manager, not .env)
 export SENTINEL_API_URL="http://localhost:8000"
 python -m sentinel.api.main            # serves on :8000; readyz green after the resume-scan

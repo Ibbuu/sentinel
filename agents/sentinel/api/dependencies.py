@@ -1,15 +1,18 @@
 """FastAPI dependencies: operator authentication + RBAC, the runtime, a scoped repo."""
 
+import logging
 import secrets
 from collections.abc import AsyncIterator
 from typing import Annotated
 
 from fastapi import Depends, Header, HTTPException, Request, status
 
-from sentinel.api.auth import OidcValidator, Principal, Role, TokenInvalid
+from sentinel.api.auth import OidcUnavailable, OidcValidator, Principal, Role, TokenInvalid
 from sentinel.api.runtime import IncidentRuntime
 from sentinel.config import Settings
 from sentinel.db.repository import TenantScopedRepository, tenant_scoped
+
+log = logging.getLogger(__name__)
 
 
 def get_oidc_validator(request: Request) -> OidcValidator | None:
@@ -36,6 +39,11 @@ async def authenticated_principal(
         )
     try:
         return await validator.principal(token)
+    except OidcUnavailable as exc:
+        log.warning("OIDC discovery or signing keys unavailable: %s", exc)
+        raise HTTPException(
+            status.HTTP_503_SERVICE_UNAVAILABLE, "OIDC discovery or signing keys unavailable"
+        ) from exc
     except TokenInvalid as exc:
         raise HTTPException(
             status.HTTP_401_UNAUTHORIZED,

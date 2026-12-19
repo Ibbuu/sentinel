@@ -81,3 +81,8 @@ jobs:
         env:
           ANTHROPIC_API_KEY: sk-ant-fake-key-for-tests
         run: pytest -v -m integration
+
+      - name: Test (row-level security)
+        env:
+          ANTHROPIC_API_KEY: sk-ant-fake-key-for-tests
+        run: pytest -v -m rls

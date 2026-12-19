@@ -7,12 +7,15 @@ explicitly per connection to prove cross-tenant isolation — they must NOT inhe
 the integration ``db_session`` fixture, which pins a single tenant.
 """
 
+import secrets
 from collections.abc import AsyncIterator, Iterator
 from pathlib import Path
 
 import pytest
 from alembic import command
 from alembic.config import Config
+from sqlalchemy import create_engine, text
+from sqlalchemy.engine import make_url
 from sqlalchemy.ext.asyncio import AsyncEngine, create_async_engine
 
 import sentinel.db as sentinel_db
@@ -32,7 +35,25 @@ def postgres_url() -> Iterator[str]:
     from testcontainers.postgres import PostgresContainer
 
     with PostgresContainer("postgres:16", driver="psycopg") as postgres:
-        yield postgres.get_connection_url()
+        admin_url = postgres.get_connection_url()
+        password = secrets.token_hex(24)
+        admin_engine = create_engine(admin_url)
+        try:
+            with admin_engine.begin() as conn:
+                conn.execute(
+                    text(
+                        "CREATE ROLE sentinel_rls_owner LOGIN NOSUPERUSER NOBYPASSRLS "
+                        f"PASSWORD '{password}'"
+                    )
+                )
+                conn.execute(text("GRANT USAGE, CREATE ON SCHEMA public TO sentinel_rls_owner"))
+        finally:
+            admin_engine.dispose()
+        yield (
+            make_url(admin_url)
+            .set(username="sentinel_rls_owner", password=password)
+            .render_as_string(hide_password=False)
+        )
 
 
 @pytest.fixture

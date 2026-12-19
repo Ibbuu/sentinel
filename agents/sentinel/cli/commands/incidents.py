@@ -5,7 +5,7 @@ from typing import Annotated, Any
 
 import typer
 
-from sentinel.cli.client import ApiError, get_client
+from sentinel.cli.client import get_client, report_api_errors
 from sentinel.cli.render import echo_incidents, echo_json
 
 app = typer.Typer(help="List, inspect, and report incidents.")
@@ -17,14 +17,14 @@ def list_incidents(
     reporter: Annotated[str | None, typer.Option(help="Filter by reporter.")] = None,
 ) -> None:
     """List incidents, newest first."""
-    with get_client() as client:
+    with report_api_errors(), get_client() as client:
         echo_incidents(client.list_incidents(status=status, reporter=reporter))
 
 
 @app.command()
 def show(incident_id: Annotated[str, typer.Argument(help="Incident id.")]) -> None:
     """Show one incident with all its linked children."""
-    with get_client() as client:
+    with report_api_errors(), get_client() as client:
         echo_json(client.get_incident(incident_id))
 
 
@@ -47,7 +47,7 @@ def report(
         "suspected_namespace": namespace,
         "tags": [],
     }
-    with get_client() as client:
+    with report_api_errors(), get_client() as client:
         echo_json(client.create_incident(payload))
 
 
@@ -64,11 +64,7 @@ def attach(
         "content_type": "application/octet-stream",
         "size_bytes": file.stat().st_size,
     }
-    try:
-        with get_client() as client:
-            result = client.create_attachment(incident_id, payload)
-    except ApiError as exc:
-        typer.echo(str(exc), err=True)
-        raise typer.Exit(1) from exc
+    with report_api_errors(), get_client() as client:
+        result = client.create_attachment(incident_id, payload)
     echo_json(result)
     typer.echo("Upload the file bytes to the returned upload_url with an HTTP PUT.")

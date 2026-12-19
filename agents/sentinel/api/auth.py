@@ -25,6 +25,7 @@ from joserfc.jwk import KeySet
 from pydantic import BaseModel
 
 from sentinel.config import Settings
+from sentinel.oidc import validate_secure_url
 
 
 class Role(IntEnum):
@@ -38,6 +39,10 @@ class Role(IntEnum):
 
 class TokenInvalid(Exception):
     """The bearer token failed validation (bad signature, claim, or expiry)."""
+
+
+class OidcUnavailable(Exception):
+    """The issuer's discovery document or signing keys are unavailable."""
 
 
 class Principal(BaseModel):
@@ -74,6 +79,7 @@ class OidcValidator:
         group_roles: dict[str, Role],
         key_set: KeySet | None = None,
     ) -> None:
+        validate_secure_url(issuer, purpose="OIDC")
         self._issuer = issuer
         self._audience = audience
         self._groups_claim = groups_claim
@@ -87,6 +93,7 @@ class OidcValidator:
             iss={"essential": True, "value": issuer},
             aud={"essential": True, "value": audience},
             exp={"essential": True},
+            sub={"essential": True},
         )
 
     @classmethod
@@ -130,11 +137,14 @@ class OidcValidator:
             ):
                 # Refreshed too recently — reuse what we have rather than hammer.
                 return self._key_set
-            jwks_uri = await self._discover_jwks_uri()
-            async with httpx.AsyncClient(timeout=10.0) as client:
-                response = await client.get(jwks_uri)
-                response.raise_for_status()
-                self._key_set = KeySet.import_key_set(response.json())
+            try:
+                jwks_uri = await self._discover_jwks_uri()
+                async with httpx.AsyncClient(timeout=10.0) as client:
+                    response = await client.get(jwks_uri)
+                    response.raise_for_status()
+                    self._key_set = KeySet.import_key_set(response.json())
+            except (httpx.HTTPError, ValueError, TypeError, KeyError, JoseError) as exc:
+                raise OidcUnavailable("OIDC discovery or signing keys unavailable") from exc
             self._last_refresh = now
             return self._key_set
 
@@ -143,10 +153,17 @@ class OidcValidator:
         async with httpx.AsyncClient(timeout=10.0) as client:
             response = await client.get(url)
             response.raise_for_status()
-            jwks_uri = response.json().get("jwks_uri")
-        if not jwks_uri:
-            raise TokenInvalid("issuer discovery document has no jwks_uri")
-        return str(jwks_uri)
+            metadata = response.json()
+        if not isinstance(metadata, dict) or metadata.get("issuer") != self._issuer:
+            raise OidcUnavailable("OIDC discovery issuer does not match configuration")
+        jwks_uri = metadata.get("jwks_uri")
+        if not isinstance(jwks_uri, str) or not jwks_uri:
+            raise OidcUnavailable("OIDC discovery document has no valid jwks_uri")
+        try:
+            validate_secure_url(jwks_uri, purpose="OIDC")
+        except RuntimeError as exc:
+            raise OidcUnavailable(str(exc)) from exc
+        return jwks_uri
 
     async def _decode(self, token: str, keys: KeySet) -> dict[str, object]:
         decoded = jwt.decode(token, keys)
@@ -169,6 +186,9 @@ class OidcValidator:
 
     async def principal(self, token: str) -> Principal:
         claims = await self.validate(token)
+        sub = claims.get("sub")
+        if not isinstance(sub, str) or not sub:
+            raise TokenInvalid("token subject is missing or invalid")
         raw_groups = claims.get(self._groups_claim)
         if isinstance(raw_groups, str):
             groups = [raw_groups]
@@ -178,7 +198,7 @@ class OidcValidator:
             groups = []
         email = claims.get("email")
         return Principal(
-            sub=str(claims.get("sub", "")),
+            sub=sub,
             email=str(email) if email is not None else None,
             groups=groups,
             role=self._role_for(groups),

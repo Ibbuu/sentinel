@@ -225,6 +225,7 @@ async def test_auth_gates(
         async with httpx.AsyncClient(
             transport=httpx.ASGITransport(app=app), base_url="http://test"
         ) as bare:
+            assert (await bare.get("/v1/me")).status_code == 401
             # Operator routes: no bearer token → 401 (OIDC, ADR 0017).
             assert (await bare.get("/v1/approvals")).status_code == 401
             # An invalid/garbage bearer token → 401.
@@ -245,10 +246,18 @@ async def test_auth_gates(
             headers=_bearer(groups=["sentinel-viewers"]),
         ) as viewer:
             assert (await viewer.get("/v1/approvals")).status_code == 200
+            assert (await viewer.get("/v1/me")).json() == {
+                "subject": "u-alice",
+                "role": "viewer",
+            }
             forbidden = await viewer.post(
                 f"/v1/approvals/{uuid4()}/decide", json={"decision": "approved"}
             )
             assert forbidden.status_code == 403
+
+        no_role = await client.get("/v1/me", headers=_bearer(groups=["unmapped"]))
+        assert no_role.status_code == 403
+        assert (await client.get("/v1/me")).json()["role"] == "operator"
 
         # Health endpoints need no auth.
         assert (await client.get("/healthz")).status_code == 200

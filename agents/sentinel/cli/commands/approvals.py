@@ -4,7 +4,7 @@ from typing import Annotated
 
 import typer
 
-from sentinel.cli.client import ApiError, get_client
+from sentinel.cli.client import get_client, report_api_errors
 from sentinel.cli.render import echo_approvals, echo_json
 
 app = typer.Typer(help="Review and decide remediation approvals.")
@@ -15,14 +15,14 @@ def pending(
     incident: Annotated[str | None, typer.Option(help="Only this incident's approvals.")] = None,
 ) -> None:
     """List approvals awaiting a decision."""
-    with get_client() as client:
+    with report_api_errors(), get_client() as client:
         echo_approvals(client.list_pending_approvals(incident=incident))
 
 
 @app.command()
 def show(approval_id: Annotated[str, typer.Argument(help="Approval id.")]) -> None:
     """Show one approval with its incident context."""
-    with get_client() as client:
+    with report_api_errors(), get_client() as client:
         echo_json(client.get_approval(approval_id))
 
 
@@ -37,9 +37,5 @@ def decide(
     if approve == reject:
         raise typer.BadParameter("choose exactly one of --approve / --reject")
     decision = "approved" if approve else "rejected"
-    try:
-        with get_client() as client:
-            echo_json(client.decide(approval_id, decision=decision, notes=notes))
-    except ApiError as exc:
-        typer.echo(str(exc), err=True)
-        raise typer.Exit(1) from exc
+    with report_api_errors(), get_client() as client:
+        echo_json(client.decide(approval_id, decision=decision, notes=notes))

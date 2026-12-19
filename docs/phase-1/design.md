@@ -634,6 +634,12 @@ with `pytest -m rls`. Real Postgres via testcontainers (needs Docker).
 Proves tenant isolation at the database — the P0a defense-in-depth
 holds regardless of what the app-code does. Two shapes:
 
+The test container's initial Postgres user is a superuser, which bypasses RLS
+even with `FORCE`. The RLS fixture creates a non-superuser table owner without
+`BYPASSRLS`, runs migrations as that role, and tests the role's attributes and
+ownership before relying on the isolation checks. Application database roles
+must likewise not be superusers or have `BYPASSRLS`.
+
 - **Structural (per-table).** Enumerates every tenant-scoped table via
   a maintained list; asserts each has RLS ENABLED, FORCE RLS set, and a
   `tenant_isolation` policy present. Adding a tenant-scoped table

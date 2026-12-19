@@ -52,8 +52,13 @@ Below this floor a second customer is unsafe.
   user→tenant lookup; there is no per-tenant credential vault to build (it
   dissolves under SHIC).
 
-**Progress:** OIDC auth + RBAC and RLS multi-tenancy have **landed** (ADR 0017;
-migration 0006). Remaining in P0a: the `sentinel login` CLI flow + `doctor`.
+**Progress:** OIDC auth + RBAC, RLS multi-tenancy (ADR 0017; migration 0006),
+and the CLI login and `doctor` flows are implemented. Local Postgres and
+Keycloak tests exercise isolation, login, refresh, authorization and logout;
+the local API test uses a test runtime rather than a live cluster. P0a remains
+open pending real-provider compatibility, deployed database-role and tenant
+verification, and confirmation of the GitHub RLS CI step. See the
+[P0a verification list](../README.md#p0a-verification-still-open) for details.
 
 #### P0b — Operational floor *(~4–6 weeks)*
 Below this floor we cannot operate it as a service.
