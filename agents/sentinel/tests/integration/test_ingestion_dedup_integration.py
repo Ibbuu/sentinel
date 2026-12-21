@@ -5,14 +5,20 @@ These exercise the two halves of the dedup design: the rolling-window lookup
 partial unique index that guarantees at most one OPEN incident per fingerprint.
 """
 
+import asyncio
 from datetime import UTC, datetime, timedelta
 from uuid import uuid4
 
 import pytest
+from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
-from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from sentinel.db.repository import TenantScopedRepository
+from sentinel.db.models import Event, Incident, ManualReport
+from sentinel.db.repository import TenantScopedRepository, tenant_scoped
+from sentinel.events.registry import SubscriberRegistry
+from sentinel.ingesters.manual import ManualIngester
+from sentinel.ingesters.service import IngestService
 from sentinel.tenancy import DEFAULT_TENANT_ID
 
 pytestmark = pytest.mark.integration
@@ -73,3 +79,51 @@ async def test_partial_unique_index_blocks_a_second_open_incident(db_session: As
     reopened = await _open(repo, "DUP")
     await db_session.commit()
     assert reopened is not None
+
+
+async def test_concurrent_ingestion_returns_one_incident(
+    session_factory: async_sessionmaker[AsyncSession], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    original_lookup = TenantScopedRepository.find_active_incident_by_fingerprint
+    both_looked = asyncio.Event()
+    lookups = 0
+
+    async def synchronized_lookup(
+        repo: TenantScopedRepository, fingerprint: str
+    ) -> Incident | None:
+        nonlocal lookups
+        result = await original_lookup(repo, fingerprint)
+        lookups += 1
+        if lookups <= 2:
+            if lookups == 2:
+                both_looked.set()
+            await asyncio.wait_for(both_looked.wait(), timeout=10)
+        return result
+
+    monkeypatch.setattr(
+        TenantScopedRepository, "find_active_incident_by_fingerprint", synchronized_lookup
+    )
+    started = []
+
+    async def start_run(incident_id, state):
+        started.append(incident_id)
+
+    service = IngestService(
+        session_factory=session_factory,
+        registry=SubscriberRegistry(),
+        tenant_id=DEFAULT_TENANT_ID,
+        start_run=start_run,
+    )
+    trigger = ManualIngester().parse(
+        {"description": "concurrent report", "severity": "sev2", "reported_by": "test"}
+    )
+    first, second = await asyncio.wait_for(
+        asyncio.gather(service.ingest(trigger), service.ingest(trigger)), timeout=20
+    )
+    assert first.incident_id == second.incident_id
+    assert sorted([first.deduped, second.deduped]) == [False, True]
+    assert started == [first.incident_id]
+    async with tenant_scoped(session_factory, DEFAULT_TENANT_ID) as (session, _repo):
+        assert len((await session.execute(select(Incident))).scalars().all()) == 1
+        assert len((await session.execute(select(ManualReport))).scalars().all()) == 1
+        assert len((await session.execute(select(Event))).scalars().all()) == 2

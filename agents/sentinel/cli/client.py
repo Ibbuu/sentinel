@@ -83,6 +83,28 @@ class ApiClient:
             json={"decision": decision, "notes": notes},
         )
 
+    def confirm_approval_resume(self, approval_id: str, *, justification: str) -> Any:
+        return self._request(
+            "POST",
+            f"/v1/approvals/{approval_id}/resume",
+            json={"justification": justification},
+        )
+
+    def write_gate_status(self) -> Any:
+        return self._request("GET", "/v1/write-gate")
+
+    def change_write_gate(self, action: str, *, justification: str) -> Any:
+        return self._request(
+            "POST", f"/v1/write-gate/{action}", json={"justification": justification}
+        )
+
+    def reconcile_remediation(self, remediation_id: str, *, justification: str) -> Any:
+        return self._request(
+            "POST",
+            f"/v1/write-gate/remediations/{remediation_id}/reconcile",
+            json={"justification": justification},
+        )
+
     def list_incidents(self, *, status: str | None = None, reporter: str | None = None) -> Any:
         params = {k: v for k, v in {"status": status, "reporter": reporter}.items() if v}
         return self._request("GET", "/v1/incidents", params=params or None)

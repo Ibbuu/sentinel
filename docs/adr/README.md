@@ -24,3 +24,10 @@ new one instead.
 | [0015](0015-deployment-model.md) | Deployment model: self-hosted in customer cluster (SHIC) | Accepted |
 | [0016](0016-customer-segment.md) | Customer segment: mid-market primary | Accepted |
 | [0017](0017-auth-and-tenancy.md) | Authentication, operator RBAC, tenancy enforcement | Accepted |
+| [0018](0018-active-standby-execution.md) | Active–standby incident execution | Accepted (deployed validation pending) |
+| [0019](0019-durable-incident-starts.md) | Durable incident-start dispatch | Accepted |
+| [0020](0020-durable-approval-dispatch.md) | Durable approval submission and dispatch | Accepted |
+| [0021](0021-remediation-intent.md) | Durable remediation intent and unknown outcomes | Accepted |
+| [0022](0022-postgres-leadership.md) | Postgres advisory-lock leadership | Accepted (runtime integration in ADR 0024) |
+| [0023](0023-remediation-write-gate.md) | Durable remediation write gate | Accepted (takeover integration in ADR 0024) |
+| [0024](0024-fenced-leadership-runtime.md) | Fenced leader runtime and conservative acquisition | Accepted (deployed validation pending) |

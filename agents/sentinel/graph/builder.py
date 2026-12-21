@@ -84,6 +84,13 @@ def route_after_verification(state: IncidentState) -> str:
     return "retry"
 
 
+def route_after_automation(state: IncidentState) -> str:
+    result = state.get("remediation_result")
+    if result is None or result.status in {"unknown", "executing", "blocked"}:
+        return "escalate"
+    return "verify"
+
+
 def build_incident_graph(
     deps: WriteNodeDeps,
     checkpointer: BaseCheckpointSaver[Any],
@@ -109,7 +116,9 @@ def build_incident_graph(
     graph.add_conditional_edges(
         "risk", route_after_risk, {"automation": "automation", "rca_sink": "rca_sink"}
     )
-    graph.add_edge("automation", "verification")
+    graph.add_conditional_edges(
+        "automation", route_after_automation, {"verify": "verification", "escalate": "rca_sink"}
+    )
     # verification loops back to re-investigate (kubernetes) for another
     # remediation attempt, or finishes at the RCA sink (ADR 0012).
     graph.add_conditional_edges(

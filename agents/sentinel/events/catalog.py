@@ -38,6 +38,8 @@ class EventType(StrEnum):
     RCA_GENERATED = "RCAGenerated"
     INCIDENT_CLOSED = "IncidentClosed"
     MEMORY_UPDATED = "MemoryUpdated"
+    WRITE_GATE_CHANGED = "WriteGateChanged"
+    REMEDIATION_RECONCILED = "RemediationReconciled"
 
 
 # --- Payload models --------------------------------------------------------
@@ -135,6 +137,16 @@ class MemoryUpdatedPayload(BaseModel):
     incident_id: UUID
 
 
+class WriteGateChangedPayload(BaseModel):
+    paused: bool
+    reason: str
+
+
+class RemediationReconciledPayload(BaseModel):
+    remediation_id: UUID
+    reason: str
+
+
 #: Maps each event type to its payload model. Also the set of "known" event
 #: types — building an event of an unknown type is a programming error.
 PAYLOAD_MODELS: dict[EventType, type[BaseModel]] = {
@@ -153,6 +165,8 @@ PAYLOAD_MODELS: dict[EventType, type[BaseModel]] = {
     EventType.RCA_GENERATED: RCAGeneratedPayload,
     EventType.INCIDENT_CLOSED: IncidentClosedPayload,
     EventType.MEMORY_UPDATED: MemoryUpdatedPayload,
+    EventType.WRITE_GATE_CHANGED: WriteGateChangedPayload,
+    EventType.REMEDIATION_RECONCILED: RemediationReconciledPayload,
 }
 
 

@@ -61,6 +61,25 @@ class Tenant(Base):
     )
 
 
+class LeadershipEpoch(TenantScoped, Base):
+    __tablename__ = "leadership_epochs"
+
+    tenant_id: Mapped[UUID] = mapped_column(Uuid, ForeignKey("tenants.id"), primary_key=True)
+    epoch: Mapped[int] = mapped_column(BigInteger, nullable=False)
+
+
+class WriteGate(TenantScoped, Base):
+    __tablename__ = "write_gates"
+
+    tenant_id: Mapped[UUID] = mapped_column(Uuid, ForeignKey("tenants.id"), primary_key=True)
+    paused: Mapped[bool] = mapped_column(Boolean, nullable=False, server_default=text("true"))
+    reason: Mapped[str] = mapped_column(Text, nullable=False)
+    changed_by: Mapped[str] = mapped_column(Text, nullable=False)
+    changed_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now()
+    )
+
+
 class Incident(TenantScoped, Base):
     __tablename__ = "incidents"
 
@@ -80,6 +99,7 @@ class Incident(TenantScoped, Base):
     # index ix_incidents_dedup_active enforces one OPEN incident per
     # (tenant_id, fingerprint).
     fingerprint: Mapped[str | None] = mapped_column(Text, nullable=True)
+    start_dispatch: Mapped[str | None] = mapped_column(Text, nullable=True)
 
 
 class ManualReport(TenantScoped, Base):
@@ -176,6 +196,16 @@ class Approval(TenantScoped, Base):
     # Set TRUE by the startup interrupted-thread scan (design §8, ADR 0007);
     # never auto-resumed. 0004 adds it NOT NULL DEFAULT FALSE.
     resumeable: Mapped[bool] = mapped_column(Boolean, nullable=False, server_default=text("false"))
+    decision_request: Mapped[dict[str, Any] | None] = mapped_column(JSONB, nullable=True)
+    decision_submitted_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    resume_dispatch: Mapped[str | None] = mapped_column(Text, nullable=True)
+    resume_confirmed_by: Mapped[str | None] = mapped_column(Text, nullable=True)
+    resume_confirmation: Mapped[str | None] = mapped_column(Text, nullable=True)
+    resume_confirmed_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
 
 
 class Remediation(TenantScoped, Base):
@@ -191,6 +221,10 @@ class Remediation(TenantScoped, Base):
     started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     completed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     error_message: Mapped[str | None] = mapped_column(Text, nullable=True)
+    intent_guard: Mapped[bool | None] = mapped_column(Boolean, nullable=True)
+    reconciled_by: Mapped[str | None] = mapped_column(Text, nullable=True)
+    reconciliation: Mapped[str | None] = mapped_column(Text, nullable=True)
+    reconciled_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
 
 
 class Verification(TenantScoped, Base):
@@ -279,6 +313,8 @@ class EventDelivery(TenantScoped, Base):
 #: test that proves the ORM covers the full ADR 0004 table set (0001 + 0002).
 ALL_TABLES: tuple[str, ...] = (
     "tenants",
+    "leadership_epochs",
+    "write_gates",
     "incidents",
     "manual_reports",
     "manual_report_attachments",

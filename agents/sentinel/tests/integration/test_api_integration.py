@@ -6,11 +6,12 @@ walking skeleton: POST an alert → the run pauses at the approval interrupt →
 GET the pending approval → decide → the run resumes → the incident closes.
 """
 
+import asyncio
 import time
 from collections.abc import AsyncIterator, Callable, Sequence
 from contextlib import asynccontextmanager
 from typing import Any
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 import httpx
 import pytest
@@ -19,6 +20,7 @@ from joserfc.jwk import KeySet, RSAKey
 from langchain_core.messages import BaseMessage
 from langchain_core.tools import BaseTool
 from langgraph.checkpoint.memory import InMemorySaver
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from sentinel.api.app import create_app
@@ -26,6 +28,9 @@ from sentinel.api.auth import OidcValidator, Role
 from sentinel.api.runtime import IncidentRuntime
 from sentinel.api.startup import resume_scan
 from sentinel.config import Settings
+from sentinel.db.models import Event
+from sentinel.db.repository import tenant_scoped
+from sentinel.events.catalog import EventType
 from sentinel.events.registry import SubscriberRegistry
 from sentinel.graph.builder import build_incident_graph
 from sentinel.graph.deps import WriteNodeDeps
@@ -52,7 +57,11 @@ def _test_validator() -> OidcValidator:
         issuer=_ISS,
         audience=_AUD,
         groups_claim="groups",
-        group_roles={"sentinel-viewers": Role.viewer, "sentinel-ops": Role.operator},
+        group_roles={
+            "sentinel-viewers": Role.viewer,
+            "sentinel-ops": Role.operator,
+            "sentinel-admins": Role.admin,
+        },
         key_set=KeySet([_SIGNING_KEY]),
     )
 
@@ -208,6 +217,166 @@ async def test_duplicate_alert_is_deduped(
         assert second["deduped"] is True
         assert second["incident_id"] == first["incident_id"]
         await runtime.wait_idle()
+
+
+async def test_concurrent_api_decisions_cannot_both_resume(
+    session_factory: async_sessionmaker[AsyncSession],
+    make_chat_model: Callable[[Sequence[BaseMessage]], Any],
+    make_k8s_client: Callable[[Sequence[BaseTool]], Any],
+    fake_archiver: Any,
+) -> None:
+    model = make_chat_model(_model_responses())
+    async with _app_client(session_factory, model, make_k8s_client, fake_archiver) as (
+        client,
+        runtime,
+        _app,
+    ):
+        response = await client.post("/v1/alerts/alertmanager", json=_ALERT, headers=_WEBHOOK_AUTH)
+        incident_id = response.json()["ingested"][0]["incident_id"]
+        await runtime.wait_idle()
+        approval_id = (await client.get("/v1/approvals")).json()[0]["id"]
+        path = f"/v1/approvals/{approval_id}/decide"
+        responses = await asyncio.gather(
+            client.post(path, json={"decision": "approved"}),
+            client.post(path, json={"decision": "approved"}),
+        )
+        assert sorted(response.status_code for response in responses) == [202, 409]
+        await runtime.wait_idle()
+        detail = (await client.get(f"/v1/incidents/{incident_id}")).json()
+        assert len(detail["remediations"]) == 1
+
+
+async def test_resume_review_requires_admin_and_records_confirmation(
+    session_factory: async_sessionmaker[AsyncSession],
+    make_chat_model: Callable[[Sequence[BaseMessage]], Any],
+    make_k8s_client: Callable[[Sequence[BaseTool]], Any],
+    fake_archiver: Any,
+) -> None:
+    model = make_chat_model(_model_responses())
+    async with _app_client(session_factory, model, make_k8s_client, fake_archiver) as (
+        client,
+        runtime,
+        _app,
+    ):
+        await client.post("/v1/alerts/alertmanager", json=_ALERT, headers=_WEBHOOK_AUTH)
+        await runtime.wait_idle()
+        approval_id = (await client.get("/v1/approvals")).json()[0]["id"]
+        async with tenant_scoped(session_factory, DEFAULT_TENANT_ID) as (_session, repo):
+            incident_id = await repo.submit_approval_decision(
+                UUID(approval_id), decision="approved", decided_by="operator", notes=None
+            )
+            assert incident_id is not None
+        await resume_scan(session_factory, DEFAULT_TENANT_ID)
+        detail = (await client.get(f"/v1/approvals/{approval_id}")).json()["approval"]
+        assert detail["resume_dispatch"] == "review"
+        assert detail["decision_request"]["decided_by"] == "operator"
+        assert detail["decision_submitted_at"] is not None
+        path = f"/v1/approvals/{approval_id}/resume"
+        body = {"justification": "Old executor stopped; in-flight requests reconciled"}
+        assert (await client.post(path, json=body)).status_code == 403
+        admin = _bearer(groups=["sentinel-admins"], email="admin@sentinel.test")
+        assert (
+            await client.post(path, json={"justification": " "}, headers=admin)
+        ).status_code == 422
+        assert (await client.post(path, json=body, headers=admin)).status_code == 202
+        await runtime.wait_idle()
+        detail = (await client.get(f"/v1/approvals/{approval_id}")).json()["approval"]
+        assert detail["resume_dispatch"] == "claimed"
+        assert detail["resume_confirmed_by"] == "admin@sentinel.test"
+        assert detail["resume_confirmation"] == body["justification"]
+        assert detail["decision"] == "approved"
+        assert (await client.post(path, json=body, headers=admin)).status_code == 409
+
+
+async def test_write_gate_admin_controls_and_reconciliation(
+    session_factory: async_sessionmaker[AsyncSession],
+    make_chat_model: Callable[[Sequence[BaseMessage]], Any],
+    make_k8s_client: Callable[[Sequence[BaseTool]], Any],
+    fake_archiver: Any,
+) -> None:
+    model = make_chat_model(_model_responses())
+    async with _app_client(session_factory, model, make_k8s_client, fake_archiver) as (
+        client,
+        _runtime,
+        _app,
+    ):
+        admin = _bearer(groups=["sentinel-admins"], email="admin@sentinel.test")
+        viewer = _bearer(groups=["sentinel-viewers"])
+        justification = {"justification": "previous executor stopped and examined"}
+        assert (await client.get("/v1/write-gate")).json()["paused"] is False
+        assert (await client.get("/v1/write-gate", headers=viewer)).status_code == 200
+        assert (
+            await client.post("/v1/write-gate/pause", json=justification, headers=viewer)
+        ).status_code == 403
+        assert (await client.post("/v1/write-gate/pause", json=justification)).status_code == 403
+        assert (
+            await client.post("/v1/write-gate/pause", json={"justification": " "}, headers=admin)
+        ).status_code == 422
+        assert (
+            await client.post("/v1/write-gate/pause", json={}, headers=admin)
+        ).status_code == 422
+        assert (
+            await client.post("/v1/write-gate/pause", json=justification, headers=admin)
+        ).status_code == 200
+        assert (await client.get("/v1/write-gate")).json()["paused"] is True
+        async with tenant_scoped(session_factory, DEFAULT_TENANT_ID) as (_session, repo):
+            incident = await repo.add_incident(
+                correlation_id=uuid4(), status="open", alert_source="manual", alert_payload={}
+            )
+            approval = await repo.add_approval(
+                incident_id=incident.id,
+                proposed_action={},
+                reason="test",
+                expected_impact="test",
+                risk_score=0.1,
+                rollback_plan="test",
+                verification={},
+            )
+            row = await repo.add_remediation(
+                incident_id=incident.id,
+                approval_id=approval.id,
+                action_type="restart",
+                action_input={},
+                action_output={"error": "timeout"},
+                status="unknown",
+            )
+            remediation_id = row.id
+        assert (await client.get("/v1/write-gate")).json()["unresolved"][0]["id"] == str(
+            remediation_id
+        )
+        assert (
+            await client.post("/v1/write-gate/unpause", json=justification, headers=admin)
+        ).status_code == 409
+        path = f"/v1/write-gate/remediations/{remediation_id}/reconcile"
+        assert (await client.post(path, json=justification)).status_code == 403
+        assert (await client.post(path, json=justification, headers=admin)).status_code == 200
+        assert (await client.post(path, json=justification, headers=admin)).status_code == 409
+        assert (
+            await client.post("/v1/write-gate/unpause", json=justification, headers=admin)
+        ).status_code == 200
+        assert (await client.get("/v1/write-gate")).json()["paused"] is False
+        async with tenant_scoped(session_factory, DEFAULT_TENANT_ID) as (session, _repo):
+            events = (
+                (
+                    await session.execute(
+                        select(Event).where(
+                            Event.event_type.in_(
+                                [
+                                    EventType.WRITE_GATE_CHANGED.value,
+                                    EventType.REMEDIATION_RECONCILED.value,
+                                ]
+                            )
+                        )
+                    )
+                )
+                .scalars()
+                .all()
+            )
+            assert [event.event_type for event in events].count(EventType.WRITE_GATE_CHANGED) == 2
+            assert [event.event_type for event in events].count(
+                EventType.REMEDIATION_RECONCILED
+            ) == 1
+            assert all(event.event_metadata["actor"] == "admin@sentinel.test" for event in events)
 
 
 async def test_auth_gates(

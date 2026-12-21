@@ -18,7 +18,8 @@ from decimal import Decimal
 from typing import Any
 from uuid import UUID
 
-from sqlalchemy import func, or_, select, text
+from sqlalchemy import func, or_, select, text, update
+from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from sentinel.db.models import (
@@ -31,10 +32,16 @@ from sentinel.db.models import (
     Plan,
     Remediation,
     Verification,
+    WriteGate,
 )
+from sentinel.ha.token import LeadershipToken
 
 #: Incident statuses that are terminal — an incident in one of these is done.
 _TERMINAL_INCIDENT_STATUSES = frozenset({"closed", "failed", "failed_awaiting_human", "rejected"})
+
+
+class WriteGateConflict(Exception):
+    """A gate transition is unsafe in the current state."""
 
 
 class TenantScopedRepository:
@@ -54,6 +61,77 @@ class TenantScopedRepository:
     @property
     def tenant_id(self) -> UUID:
         return self._tenant_id
+
+    async def read_write_gate(self) -> WriteGate | None:
+        stmt = select(WriteGate).where(WriteGate.tenant_id == self._tenant_id)
+        return (await self._session.execute(stmt)).scalar_one_or_none()
+
+    async def write_gate(self) -> WriteGate:
+        await self._session.execute(
+            insert(WriteGate)
+            .values(
+                tenant_id=self._tenant_id,
+                paused=True,
+                reason="gate not initialized",
+                changed_by="system",
+            )
+            .on_conflict_do_nothing(index_elements=[WriteGate.tenant_id])
+        )
+        stmt = select(WriteGate).where(WriteGate.tenant_id == self._tenant_id).with_for_update()
+        return (await self._session.execute(stmt)).scalar_one()
+
+    async def pause_writes(self, *, actor: str, reason: str) -> None:
+        gate = await self.write_gate()
+        gate.paused = True
+        gate.reason = reason
+        gate.changed_by = actor
+        gate.changed_at = datetime.now(UTC)
+        await self._session.execute(
+            update(Approval)
+            .where(
+                Approval.tenant_id == self._tenant_id,
+                Approval.decision.is_(None),
+                Approval.resume_dispatch == "queued",
+                Approval.decision_request["decision"].astext == "approved",
+            )
+            .values(resume_dispatch="review")
+        )
+        await self._session.flush()
+
+    async def unresolved_remediations(self) -> Sequence[Remediation]:
+        stmt = select(Remediation).where(
+            Remediation.tenant_id == self._tenant_id,
+            Remediation.status.in_(("unknown", "executing")),
+            Remediation.reconciled_at.is_(None),
+        )
+        return (await self._session.execute(stmt)).scalars().all()
+
+    async def unpause_writes(self, *, actor: str, reason: str) -> None:
+        gate = await self.write_gate()
+        if await self.unresolved_remediations():
+            raise WriteGateConflict("unreconciled or executing remediations prevent unpausing")
+        gate.paused = False
+        gate.reason = reason
+        gate.changed_by = actor
+        gate.changed_at = datetime.now(UTC)
+        await self._session.flush()
+
+    async def reconcile_remediation(self, remediation_id: UUID, *, actor: str, reason: str) -> bool:
+        gate = await self.write_gate()
+        if not gate.paused:
+            raise WriteGateConflict("writes must be paused before reconciliation")
+        stmt = (
+            update(Remediation)
+            .where(
+                Remediation.tenant_id == self._tenant_id,
+                Remediation.id == remediation_id,
+                Remediation.status == "unknown",
+                Remediation.reconciled_at.is_(None),
+            )
+            .values(reconciled_by=actor, reconciliation=reason, reconciled_at=func.now())
+            .returning(Remediation.id)
+        )
+        return (await self._session.execute(stmt)).scalar_one_or_none() is not None
 
     # --- incidents ---------------------------------------------------------
 
@@ -81,6 +159,62 @@ class TenantScopedRepository:
         self._session.add(incident)
         await self._session.flush()
         return incident
+
+    async def add_incident_unless_open(
+        self,
+        *,
+        correlation_id: UUID,
+        alert_source: str,
+        alert_payload: dict[str, object],
+        reported_by: str | None,
+        fingerprint: str,
+    ) -> Incident | None:
+        """Insert an open incident, or return None on a fingerprint conflict."""
+        stmt = (
+            insert(Incident)
+            .values(
+                tenant_id=self._tenant_id,
+                correlation_id=correlation_id,
+                status="open",
+                alert_source=alert_source,
+                alert_payload=dict(alert_payload),
+                reported_by=reported_by,
+                fingerprint=fingerprint,
+                start_dispatch="queued",
+            )
+            .on_conflict_do_nothing(
+                index_elements=[Incident.tenant_id, Incident.fingerprint],
+                index_where=Incident.closed_at.is_(None),
+            )
+            .returning(Incident)
+        )
+        return (await self._session.execute(stmt)).scalar_one_or_none()
+
+    async def queued_incident_starts(self) -> Sequence[Incident]:
+        stmt = (
+            select(Incident)
+            .where(
+                Incident.tenant_id == self._tenant_id,
+                Incident.start_dispatch == "queued",
+                Incident.closed_at.is_(None),
+            )
+            .order_by(Incident.opened_at, Incident.id)
+        )
+        return (await self._session.execute(stmt)).scalars().all()
+
+    async def claim_incident_start(self, incident_id: UUID) -> bool:
+        stmt = (
+            update(Incident)
+            .where(
+                Incident.tenant_id == self._tenant_id,
+                Incident.id == incident_id,
+                Incident.start_dispatch == "queued",
+                Incident.closed_at.is_(None),
+            )
+            .values(start_dispatch="claimed")
+            .returning(Incident.id)
+        )
+        return (await self._session.execute(stmt)).scalar_one_or_none() is not None
 
     #: Rolling dedup window (ADR 0007 §Decision 2). A re-fire within this
     #: window of an incident being opened is treated as the same incident.
@@ -321,6 +455,92 @@ class TenantScopedRepository:
         )
         return (await self._session.execute(stmt)).scalar_one_or_none()
 
+    async def submit_approval_decision(
+        self, approval_id: UUID, *, decision: str, decided_by: str, notes: str | None
+    ) -> UUID | None:
+        gate = await self.write_gate()
+        dispatch = "review" if gate.paused and decision == "approved" else "queued"
+        stmt = (
+            update(Approval)
+            .where(
+                Approval.tenant_id == self._tenant_id,
+                Approval.id == approval_id,
+                Approval.decision.is_(None),
+                Approval.resume_dispatch.is_(None),
+            )
+            .values(
+                decision_request={"decision": decision, "decided_by": decided_by, "notes": notes},
+                decision_submitted_at=func.now(),
+                resume_dispatch=dispatch,
+            )
+            .returning(Approval.incident_id)
+        )
+        return (await self._session.execute(stmt)).scalar_one_or_none()
+
+    async def queued_approval_resumes(self) -> Sequence[Approval]:
+        stmt = (
+            select(Approval)
+            .where(
+                Approval.tenant_id == self._tenant_id,
+                Approval.resume_dispatch == "queued",
+                Approval.decision.is_(None),
+            )
+            .order_by(Approval.requested_at, Approval.id)
+        )
+        return (await self._session.execute(stmt)).scalars().all()
+
+    async def claim_approval_resume(self, approval_id: UUID) -> bool:
+        gate = await self.write_gate()
+        stmt = (
+            update(Approval)
+            .where(
+                Approval.tenant_id == self._tenant_id,
+                Approval.id == approval_id,
+                Approval.resume_dispatch == "queued",
+                Approval.decision.is_(None),
+            )
+            .values(resume_dispatch="claimed")
+            .returning(Approval.id)
+        )
+        if gate.paused:
+            stmt = stmt.where(Approval.decision_request["decision"].astext != "approved")
+        return (await self._session.execute(stmt)).scalar_one_or_none() is not None
+
+    async def require_approval_resume_review(self) -> None:
+        await self._session.execute(
+            update(Approval)
+            .where(
+                Approval.tenant_id == self._tenant_id,
+                Approval.resume_dispatch == "queued",
+                Approval.decision.is_(None),
+            )
+            .values(resume_dispatch="review")
+        )
+
+    async def confirm_approval_resume(
+        self, approval_id: UUID, *, confirmed_by: str, justification: str
+    ) -> UUID | None:
+        gate = await self.write_gate()
+        if gate.paused:
+            return None
+        stmt = (
+            update(Approval)
+            .where(
+                Approval.tenant_id == self._tenant_id,
+                Approval.id == approval_id,
+                Approval.resume_dispatch == "review",
+                Approval.decision.is_(None),
+            )
+            .values(
+                resume_dispatch="queued",
+                resume_confirmed_by=confirmed_by,
+                resume_confirmation=justification,
+                resume_confirmed_at=func.now(),
+            )
+            .returning(Approval.incident_id)
+        )
+        return (await self._session.execute(stmt)).scalar_one_or_none()
+
     async def list_pending_approvals(
         self, *, incident_id: UUID | None = None
     ) -> Sequence[Approval]:
@@ -376,6 +596,85 @@ class TenantScopedRepository:
         await self._session.flush()
 
     # --- remediations ------------------------------------------------------
+
+    async def create_remediation_intent(
+        self,
+        *,
+        incident_id: UUID,
+        approval_id: UUID,
+        action_type: str,
+        action_input: dict[str, Any],
+    ) -> Remediation | None:
+        gate = await self.write_gate()
+        status = "blocked" if gate.paused else "executing"
+        stmt = (
+            insert(Remediation)
+            .values(
+                tenant_id=self._tenant_id,
+                incident_id=incident_id,
+                approval_id=approval_id,
+                action_type=action_type,
+                action_input=dict(action_input),
+                status=status,
+                started_at=func.now(),
+                completed_at=func.now() if gate.paused else None,
+                error_message="remediation writes are paused" if gate.paused else None,
+                intent_guard=True,
+            )
+            .on_conflict_do_nothing(
+                index_elements=[Remediation.tenant_id, Remediation.approval_id],
+                index_where=Remediation.intent_guard.is_(True),
+            )
+            .returning(Remediation)
+        )
+        return (await self._session.execute(stmt)).scalar_one_or_none()
+
+    async def get_remediation_intent(self, approval_id: UUID) -> Remediation | None:
+        stmt = select(Remediation).where(
+            Remediation.tenant_id == self._tenant_id,
+            Remediation.approval_id == approval_id,
+            Remediation.intent_guard.is_(True),
+        )
+        return (await self._session.execute(stmt)).scalar_one_or_none()
+
+    async def finish_remediation_intent(
+        self, remediation_id: UUID, *, status: str, output: dict[str, Any]
+    ) -> None:
+        stmt = (
+            update(Remediation)
+            .where(
+                Remediation.tenant_id == self._tenant_id,
+                Remediation.id == remediation_id,
+                Remediation.intent_guard.is_(True),
+                Remediation.status == "executing",
+            )
+            .values(
+                status=status,
+                action_output=output,
+                error_message=output.get("error"),
+                completed_at=func.now(),
+            )
+            .returning(Remediation.id)
+        )
+        if (await self._session.execute(stmt)).scalar_one_or_none() is None:
+            raise RuntimeError(f"remediation intent {remediation_id} is no longer executing")
+
+    async def mark_interrupted_remediations_unknown(self) -> Sequence[Remediation]:
+        stmt = (
+            update(Remediation)
+            .where(
+                Remediation.tenant_id == self._tenant_id,
+                Remediation.intent_guard.is_(True),
+                Remediation.status == "executing",
+            )
+            .values(
+                status="unknown",
+                error_message="process stopped before recording the external write outcome",
+                completed_at=func.now(),
+            )
+            .returning(Remediation)
+        )
+        return (await self._session.execute(stmt)).scalars().all()
 
     async def add_remediation(
         self,
@@ -469,7 +768,9 @@ class TenantScopedRepository:
         stmt = select(Incident).where(
             Incident.tenant_id == self._tenant_id,
             Incident.status.not_in(_TERMINAL_INCIDENT_STATUSES),
+            Incident.closed_at.is_(None),
             Incident.id.not_in(pending_incident_ids),
+            or_(Incident.start_dispatch.is_(None), Incident.start_dispatch != "queued"),
         )
         return (await self._session.execute(stmt)).scalars().all()
 
@@ -490,6 +791,11 @@ async def tenant_scoped(
     the session too because callers emit events on it within the same
     transaction (the outbox rule)."""
     async with session_factory() as session, session.begin():
+        token = session.info.get("leadership_token")
+        if token is not None and (
+            not isinstance(token, LeadershipToken) or token.tenant_id != tenant_id
+        ):
+            raise RuntimeError("leadership token does not match the tenant")
         await session.execute(
             text("SELECT set_config('app.tenant_id', :tid, true)"),
             {"tid": str(tenant_id)},

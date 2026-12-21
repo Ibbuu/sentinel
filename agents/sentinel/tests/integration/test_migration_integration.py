@@ -68,7 +68,32 @@ def test_upgrade_creates_tables_indexes_and_seed(
                 )
 
             assert "fingerprint" in _columns("incidents")
+            assert "start_dispatch" in _columns("incidents")
             assert "resumeable" in _columns("approvals")
+            assert {
+                "decision_request",
+                "decision_submitted_at",
+                "resume_dispatch",
+                "resume_confirmed_by",
+                "resume_confirmation",
+                "resume_confirmed_at",
+            } <= _columns("approvals")
+            assert "ix_incidents_queued_starts" in incident_indexes
+            assert "valid_start_dispatch" in checks
+            assert "valid_approval_resume_dispatch" in checks
+            assert "ix_approvals_queued_resumes" in approval_indexes
+            assert "intent_guard" in _columns("remediations")
+            assert {"reconciled_by", "reconciliation", "reconciled_at"} <= _columns("remediations")
+            gate = conn.execute(sa.text("SELECT paused, changed_by FROM write_gates")).one()
+            assert gate.paused is False and gate.changed_by == "migration"
+            remediation_indexes = (
+                conn.execute(
+                    sa.text("SELECT indexname FROM pg_indexes WHERE tablename = 'remediations'")
+                )
+                .scalars()
+                .all()
+            )
+            assert "ix_remediation_approval_intent" in remediation_indexes
     finally:
         engine.dispose()
 

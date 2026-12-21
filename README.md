@@ -83,6 +83,32 @@ exercised.
 - The RLS CI step has passed on GitHub. The local Keycloak test is opt-in and
   is not currently a CI gate.
 
+### P0b in progress
+
+Incident starts and approval submissions are persisted before dispatch.
+Unclaimed starts can be recovered; submitted approval decisions left
+undispatched at restart require admin confirmation. A start or approval resume
+already claimed when a process fails is not automatically replayed.
+Remediation intents are recorded before writes; uncertain outcomes escalate
+without automatic retry and pause a durable tenant write gate. Admins can use
+`sentinel write-gate status`, `pause`, `reconcile`, and `unpause` to inspect
+and manage it; mutation commands require `--justification`. Approved decisions
+held during a pause require individual renewed review after unpause.
+Leader election now fences database and checkpoint transactions and pauses
+writes on **every** leadership acquisition, including clean restarts.
+An admin must reconcile the previous executor and external requests before
+unpausing. Local process and Postgres tests pass, but **deployed HA is not yet
+validated**. Do not mix this runtime with older versions; all replicas must
+use the same tenant and authoritative Postgres with a direct or session-pooled
+leadership connection. Stop all executors before downgrading migration 0011 or
+restoring an older backup, which can reuse an epoch. Follow
+[ADR 0019](docs/adr/0019-durable-incident-starts.md) and
+[ADR 0020](docs/adr/0020-durable-approval-dispatch.md) and
+[ADR 0021](docs/adr/0021-remediation-intent.md) and
+[ADR 0023](docs/adr/0023-remediation-write-gate.md) and
+[ADR 0024](docs/adr/0024-fenced-leadership-runtime.md) for migration,
+rollback and recovery precautions.
+
 ## The design record
 
 Start here to understand the system and where it's going:

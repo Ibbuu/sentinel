@@ -246,6 +246,55 @@ async def test_rejection_path_skips_automation(
     assert "RemediationExecuted" not in events
 
 
+async def test_uncertain_write_escalates_without_verification_or_another_attempt(
+    session_factory: async_sessionmaker[AsyncSession],
+    db_session: AsyncSession,
+    incident: tuple[UUID, UUID],
+    make_chat_model: Callable[[Sequence[BaseMessage]], Any],
+    make_k8s_client: Callable[[Sequence[BaseTool]], Any],
+    fake_archiver: Any,
+) -> None:
+    incident_id, correlation_id = incident
+
+    @tool
+    def pods_delete(name: str, namespace: str) -> str:
+        """Delete a pod."""
+        raise TimeoutError("write response lost")
+
+    deps = _deps(
+        session_factory, make_chat_model(_model_responses()), make_k8s_client, fake_archiver
+    )
+    deps.k8s_write = make_k8s_client([pods_delete])
+    graph = build_incident_graph(deps, InMemorySaver())
+    config = _config(incident_id)
+    await graph.ainvoke(_initial(incident_id, correlation_id), config)
+    await graph.ainvoke(Command(resume={"decision": "approved", "decided_by": "alice"}), config)
+
+    incident_row = (
+        await db_session.execute(select(Incident).where(Incident.id == incident_id))
+    ).scalar_one()
+    assert incident_row.status == "escalated"
+    remediations = (
+        (
+            await db_session.execute(
+                select(Remediation).where(Remediation.incident_id == incident_id)
+            )
+        )
+        .scalars()
+        .all()
+    )
+    assert len(remediations) == 1 and remediations[0].status == "unknown"
+    count = (
+        await db_session.execute(
+            select(func.count())
+            .select_from(Verification)
+            .where(Verification.incident_id == incident_id)
+        )
+    ).scalar_one()
+    assert count == 0
+    assert "Remediation outcome unknown" in fake_archiver.writes[0][1].decode()
+
+
 async def test_unrecovered_remediation_escalates(
     session_factory: async_sessionmaker[AsyncSession],
     db_session: AsyncSession,

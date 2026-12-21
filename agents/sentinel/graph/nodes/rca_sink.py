@@ -35,8 +35,11 @@ _PLACEHOLDER = "RCA generation failed, see the event log for details."
 def _final_status(state: IncidentState) -> str:
     approval = state.get("approval")
     verification = state.get("verification_result")
+    remediation = state.get("remediation_result")
     if approval is not None and approval.decision == "rejected":
         return "failed_awaiting_human"
+    if remediation is not None and remediation.status in {"unknown", "executing", "blocked"}:
+        return "escalated"
     # No approval was created (the agent proposed no action). Either the service
     # was already healthy — a transient alarm, so the incident is resolved — or
     # the fix needs a human, so it is escalated with the recommendation (ADR 0012).
@@ -55,6 +58,7 @@ async def _generate_rca(deps: ReadOnlyNodeDeps, state: IncidentState, status: st
     hypothesis = state.get("hypothesis")
     proposed = state.get("proposed_action")
     recommendation = state.get("recommendation")
+    remediation = state.get("remediation_result")
     messages = [
         SystemMessage(
             "You are the SRE documentation agent. Write a concise plain-text root "
@@ -70,6 +74,8 @@ async def _generate_rca(deps: ReadOnlyNodeDeps, state: IncidentState, status: st
             f"Incident {state['incident_id']} ended with status={status}.\n"
             f"Hypothesis / root cause: {hypothesis.description if hypothesis else 'n/a'}\n"
             f"Automated remediation attempted: {proposed.action_type if proposed else 'none'}\n"
+            f"Remediation outcome: "
+            f"{remediation.status if remediation else 'none'}\n"
             f"Recommended remediation: {recommendation or 'n/a'}\n"
             f"Evidence items: {len(state.get('evidence', []))}"
         ),
@@ -92,6 +98,15 @@ async def rca_sink(state: IncidentState, deps: ReadOnlyNodeDeps) -> dict[str, An
     # Always attach the agent's recommendation verbatim — the operator's takeaway
     # must not depend on the RCA narrator remembering to include it (ADR 0012).
     recommendation = state.get("recommendation")
+    remediation = state.get("remediation_result")
+    if remediation is not None and remediation.status == "unknown":
+        rca_text += (
+            "\n\n## Remediation outcome unknown\n"
+            "The external write may have taken effect. Investigate and reconcile "
+            "before any further remediation.\n"
+        )
+    if remediation is not None and remediation.status == "blocked":
+        rca_text += "\n\n## Remediation blocked\nWrites were paused; no write was sent.\n"
     if recommendation:
         rca_text = f"{rca_text}\n\n## Recommended remediation\n{recommendation}\n"
 

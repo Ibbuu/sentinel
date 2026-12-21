@@ -3,10 +3,10 @@
 An ingester produces an :class:`IncidentTrigger`; this service decides whether
 it becomes a new incident. It applies the ADR 0007 rolling-window dedup, and
 on a miss creates the incident (+ its manual report), emits the receipt event
-and ``IncidentCreated`` in the same transaction, and — only after commit —
-starts the graph run via the injected ``start_run`` callback (the API's
-background scheduler). Deduped triggers return the existing incident and start
-nothing.
+and ``IncidentCreated`` in the same transaction as the queued start. After
+commit it invokes ``start_run``; the runtime can recover an unclaimed start
+after a scheduler error or restart (ADR 0019). Deduped triggers return the
+existing incident and start nothing.
 
 The graph start is injected rather than called directly so the whole service
 is unit-testable without a runtime.
@@ -54,14 +54,21 @@ class IngestService:
             if existing is not None:
                 return IngestResult(incident_id=existing.id, deduped=True)
 
-            incident = await repo.add_incident(
-                correlation_id=trigger.correlation_id,
-                status="open",
-                alert_source=trigger.alert_source,
-                alert_payload=trigger.alert_payload,
-                reported_by=trigger.reported_by,
-                fingerprint=trigger.fingerprint,
-            )
+            for _ in range(3):
+                incident = await repo.add_incident_unless_open(
+                    correlation_id=trigger.correlation_id,
+                    alert_source=trigger.alert_source,
+                    alert_payload=trigger.alert_payload,
+                    reported_by=trigger.reported_by,
+                    fingerprint=trigger.fingerprint,
+                )
+                if incident is not None:
+                    break
+                existing = await repo.find_active_incident_by_fingerprint(trigger.fingerprint)
+                if existing is not None:
+                    return IngestResult(incident_id=existing.id, deduped=True)
+            else:
+                raise RuntimeError("incident deduplication changed repeatedly during ingestion")
             if trigger.manual_report is not None:
                 await repo.add_manual_report(
                     incident_id=incident.id,

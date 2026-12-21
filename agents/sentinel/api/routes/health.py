@@ -31,6 +31,7 @@ async def readyz(request: Request, response: Response) -> dict[str, Any]:
             db_ok = True
         except Exception:  # noqa: BLE001 — any DB error means not ready
             db_ok = False
+    ready = ready and runtime is not None and runtime.serving
     if not (ready and db_ok):
         response.status_code = status.HTTP_503_SERVICE_UNAVAILABLE
     return {"ready": ready and db_ok, "startup_scan_complete": ready, "database": db_ok}

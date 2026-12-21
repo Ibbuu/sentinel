@@ -1,19 +1,23 @@
 """Approvals API (design §7, ADR 0006 §API contract).
 
-List pending approvals, fetch one with incident context, and decide — which
-resumes the paused graph and returns 202 (the risk node writes the decision on
-the resume pass, ADR 0006 amendment).
+List pending approvals, fetch one with incident context, and submit a decision.
+A 202 means the decision was persisted, not that it has executed (ADR 0020).
 """
 
 from uuid import UUID
 
 from fastapi import APIRouter, HTTPException, status
 
-from sentinel.api.dependencies import OperatorDep, RepoDep, RuntimeDep
-from sentinel.api.runtime import ApprovalAlreadyDecided, ApprovalNotFound
+from sentinel.api.dependencies import AdminDep, OperatorDep, RepoDep, RuntimeDep
+from sentinel.api.runtime import (
+    ApprovalAlreadyDecided,
+    ApprovalNotFound,
+    ApprovalResumeNotReviewable,
+)
 from sentinel.api.schemas import (
     ApprovalDetail,
     ApprovalOut,
+    ConfirmResumeRequest,
     DecideRequest,
     EvidenceOut,
     HypothesisOut,
@@ -59,4 +63,19 @@ async def decide(
         raise HTTPException(status.HTTP_404_NOT_FOUND, "approval not found") from None
     except ApprovalAlreadyDecided:
         raise HTTPException(status.HTTP_409_CONFLICT, "approval already decided") from None
-    return {"status": "resuming", "incident_id": str(incident_id)}
+    return {"status": "accepted", "incident_id": str(incident_id)}
+
+
+@router.post("/{approval_id}/resume", status_code=status.HTTP_202_ACCEPTED)
+async def confirm_resume(
+    approval_id: UUID, body: ConfirmResumeRequest, runtime: RuntimeDep, admin: AdminDep
+) -> dict[str, str]:
+    try:
+        incident_id = await runtime.confirm_approval_resume(
+            approval_id, confirmed_by=admin.identity, justification=body.justification
+        )
+    except ApprovalNotFound:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "approval not found") from None
+    except ApprovalResumeNotReviewable:
+        raise HTTPException(status.HTTP_409_CONFLICT, "approval is not awaiting review") from None
+    return {"status": "accepted", "incident_id": str(incident_id)}

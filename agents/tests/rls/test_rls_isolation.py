@@ -18,7 +18,11 @@ from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import AsyncEngine
 
 from sentinel.db.engine import create_session_factory
+from sentinel.db.models import LeadershipEpoch
 from sentinel.db.repository import tenant_scoped
+from sentinel.ha.fencing import StaleLeadership, create_fenced_session_factory, fence_transaction
+from sentinel.ha.leadership import PostgresLeadership
+from sentinel.ha.token import LeadershipToken
 
 pytestmark = pytest.mark.rls
 
@@ -27,6 +31,8 @@ pytestmark = pytest.mark.rls
 #: test below fails for it.
 TENANT_SCOPED_TABLES = [
     "incidents",
+    "leadership_epochs",
+    "write_gates",
     "plans",
     "evidence",
     "hypotheses",
@@ -105,6 +111,73 @@ async def _add_incident(session_factory, tenant_id: uuid.UUID):  # type: ignore[
         )
 
 
+async def test_gate_and_reconciliation_are_tenant_isolated(rls_engine: AsyncEngine) -> None:
+    a, b = uuid.uuid4(), uuid.uuid4()
+    await _seed_tenants(rls_engine, a, b)
+    sf = create_session_factory(rls_engine)
+    async with tenant_scoped(sf, a) as (_session, repo):
+        await repo.pause_writes(actor="admin-a", reason="investigation")
+        incident = await repo.add_incident(
+            correlation_id=uuid.uuid4(), status="open", alert_source="manual", alert_payload={}
+        )
+        approval = await repo.add_approval(
+            incident_id=incident.id,
+            proposed_action={},
+            reason="test",
+            expected_impact="test",
+            risk_score=0.1,
+            rollback_plan="test",
+            verification={},
+        )
+        remediation = await repo.add_remediation(
+            incident_id=incident.id,
+            approval_id=approval.id,
+            action_type="restart",
+            action_input={},
+            action_output={"error": "unknown"},
+            status="unknown",
+        )
+        remediation_id = remediation.id
+    async with tenant_scoped(sf, b) as (_session, repo):
+        assert await repo.read_write_gate() is None
+        assert (await repo.write_gate()).paused
+        assert await repo.unresolved_remediations() == []
+        assert not await repo.reconcile_remediation(
+            remediation_id, actor="admin-b", reason="not my tenant"
+        )
+    async with tenant_scoped(sf, a) as (_session, repo):
+        assert len(await repo.unresolved_remediations()) == 1
+        assert (await repo.write_gate()).changed_by == "admin-a"
+
+
+async def test_leadership_epoch_fencing_is_tenant_isolated(rls_engine: AsyncEngine) -> None:
+    a, b = uuid.uuid4(), uuid.uuid4()
+    await _seed_tenants(rls_engine, a, b)
+    sf = create_session_factory(rls_engine)
+    for tenant in (a, b):
+        async with tenant_scoped(sf, tenant) as (session, _repo):
+            session.add(LeadershipEpoch(tenant_id=tenant, epoch=1))
+    async with tenant_scoped(sf, a) as (session, _repo):
+        await fence_transaction(session, LeadershipToken(tenant_id=a, epoch=1))
+        with pytest.raises(StaleLeadership):
+            await fence_transaction(session, LeadershipToken(tenant_id=b, epoch=1))
+
+
+async def test_epoch_acquisition_and_session_fence_with_forced_rls(
+    rls_engine: AsyncEngine,
+) -> None:
+    tenant = uuid.uuid4()
+    await _seed_tenants(rls_engine, tenant)
+    url = rls_engine.url.render_as_string(hide_password=False)
+    async with PostgresLeadership(url, tenant) as leader:
+        assert await leader.try_acquire()
+        token = await leader.advance_epoch()
+        factory = create_fenced_session_factory(rls_engine, token)
+        async with tenant_scoped(factory, tenant) as (_session, repo):
+            await repo.pause_writes(actor="leadership", reason="RLS test")
+            assert (await repo.read_write_gate()).paused
+
+
 async def test_read_isolation_holds_even_for_the_table_owner(rls_engine: AsyncEngine) -> None:
     a, b = uuid.uuid4(), uuid.uuid4()
     await _seed_tenants(rls_engine, a, b)
@@ -149,3 +222,114 @@ async def test_fail_closed_when_no_tenant_is_bound(rls_engine: AsyncEngine) -> N
     with pytest.raises(DBAPIError):
         async with rls_engine.connect() as conn:
             (await conn.execute(text("SELECT id FROM incidents"))).fetchall()
+
+
+async def test_queued_start_cannot_be_claimed_across_tenants(rls_engine: AsyncEngine) -> None:
+    a, b = uuid.uuid4(), uuid.uuid4()
+    await _seed_tenants(rls_engine, a, b)
+    sf = create_session_factory(rls_engine)
+    async with tenant_scoped(sf, a) as (_session, repo):
+        incident = await repo.add_incident_unless_open(
+            correlation_id=uuid.uuid4(),
+            alert_source="manual",
+            alert_payload={},
+            reported_by="test",
+            fingerprint=str(uuid.uuid4()),
+        )
+        assert incident is not None
+        incident_id = incident.id
+    async with rls_engine.begin() as conn:
+        await conn.execute(text("SELECT set_config('app.tenant_id', :t, true)"), {"t": str(b)})
+        result = await conn.execute(
+            text("UPDATE incidents SET start_dispatch = 'claimed' WHERE id = :id RETURNING id"),
+            {"id": incident_id},
+        )
+        assert result.scalar_one_or_none() is None
+    async with tenant_scoped(sf, a) as (_session, repo):
+        incident = await repo.get_incident(incident_id)
+        assert incident is not None
+        assert incident.start_dispatch == "queued"
+
+
+async def test_approval_decision_cannot_be_submitted_or_confirmed_across_tenants(
+    rls_engine: AsyncEngine,
+) -> None:
+    a, b = uuid.uuid4(), uuid.uuid4()
+    await _seed_tenants(rls_engine, a, b)
+    sf = create_session_factory(rls_engine)
+    async with tenant_scoped(sf, a) as (_session, repo):
+        incident = await repo.add_incident(
+            correlation_id=uuid.uuid4(), status="open", alert_source="manual", alert_payload={}
+        )
+        approval = await repo.add_approval(
+            incident_id=incident.id,
+            proposed_action={"action_type": "restart"},
+            reason="test",
+            expected_impact="test",
+            risk_score=0.1,
+            rollback_plan="test",
+            verification={"checks": []},
+        )
+        approval_id = approval.id
+    async with tenant_scoped(sf, b) as (_session, repo):
+        assert (
+            await repo.submit_approval_decision(
+                approval_id, decision="approved", decided_by="other", notes=None
+            )
+            is None
+        )
+    async with tenant_scoped(sf, a) as (_session, repo):
+        assert await repo.submit_approval_decision(
+            approval_id, decision="approved", decided_by="owner", notes=None
+        )
+        await repo.require_approval_resume_review()
+    async with tenant_scoped(sf, b) as (_session, repo):
+        assert (
+            await repo.confirm_approval_resume(
+                approval_id, confirmed_by="other", justification="test"
+            )
+            is None
+        )
+        assert not await repo.claim_approval_resume(approval_id)
+    async with tenant_scoped(sf, a) as (_session, repo):
+        approval = await repo.get_approval(approval_id)
+        assert approval is not None
+        assert approval.resume_dispatch == "review"
+        assert approval.decision_request is not None
+        assert approval.decision_request["decided_by"] == "owner"
+
+
+async def test_remediation_intent_is_tenant_scoped(rls_engine: AsyncEngine) -> None:
+    a, b = uuid.uuid4(), uuid.uuid4()
+    await _seed_tenants(rls_engine, a, b)
+    sf = create_session_factory(rls_engine)
+    async with tenant_scoped(sf, a) as (_session, repo):
+        await repo.unpause_writes(actor="admin", reason="test setup")
+        incident = await repo.add_incident(
+            correlation_id=uuid.uuid4(), status="open", alert_source="manual", alert_payload={}
+        )
+        approval = await repo.add_approval(
+            incident_id=incident.id,
+            proposed_action={"action_type": "restart"},
+            reason="test",
+            expected_impact="test",
+            risk_score=0.1,
+            rollback_plan="test",
+            verification={"checks": []},
+        )
+        intent = await repo.create_remediation_intent(
+            incident_id=incident.id,
+            approval_id=approval.id,
+            action_type="restart",
+            action_input={},
+        )
+        assert intent is not None
+        approval_id, intent_id = approval.id, intent.id
+    async with tenant_scoped(sf, b) as (_session, repo):
+        assert await repo.get_remediation_intent(approval_id) is None
+        assert await repo.mark_interrupted_remediations_unknown() == []
+        with pytest.raises(RuntimeError, match="no longer executing"):
+            await repo.finish_remediation_intent(intent_id, status="succeeded", output={})
+    async with tenant_scoped(sf, a) as (_session, repo):
+        intent = await repo.get_remediation_intent(approval_id)
+        assert intent is not None and intent.status == "executing"

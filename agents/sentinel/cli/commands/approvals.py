@@ -39,3 +39,17 @@ def decide(
     decision = "approved" if approve else "rejected"
     with report_api_errors(), get_client() as client:
         echo_json(client.decide(approval_id, decision=decision, notes=notes))
+
+
+@app.command("confirm-resume")
+def confirm_resume(
+    approval_id: Annotated[str, typer.Argument(help="Approval id.")],
+    justification: Annotated[
+        str, typer.Option(help="Explain how the old executor and in-flight writes were reconciled.")
+    ],
+) -> None:
+    """Admin: confirm a queued decision is safe to resume after restart."""
+    if not justification.strip():
+        raise typer.BadParameter("justification must not be blank")
+    with report_api_errors(), get_client() as client:
+        echo_json(client.confirm_approval_resume(approval_id, justification=justification))

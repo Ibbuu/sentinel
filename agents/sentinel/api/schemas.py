@@ -10,7 +10,7 @@ from decimal import Decimal
 from typing import Any, Literal
 from uuid import UUID
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 
 class _ORMModel(BaseModel):
@@ -23,6 +23,17 @@ class _ORMModel(BaseModel):
 class DecideRequest(BaseModel):
     decision: Literal["approved", "rejected"]
     notes: str | None = None
+
+
+class ConfirmResumeRequest(BaseModel):
+    justification: str = Field(min_length=1)
+
+    @field_validator("justification")
+    @classmethod
+    def justification_not_blank(cls, value: str) -> str:
+        if not value.strip():
+            raise ValueError("justification must not be blank")
+        return value
 
 
 class ManualReportRequest(BaseModel):
@@ -92,6 +103,12 @@ class ApprovalOut(_ORMModel):
     decided_by: str | None
     decision_notes: str | None
     resumeable: bool
+    decision_request: dict[str, Any] | None
+    decision_submitted_at: datetime | None
+    resume_dispatch: str | None
+    resume_confirmed_by: str | None
+    resume_confirmation: str | None
+    resume_confirmed_at: datetime | None
 
 
 class RemediationOut(_ORMModel):
@@ -101,6 +118,9 @@ class RemediationOut(_ORMModel):
     started_at: datetime | None
     completed_at: datetime | None
     error_message: str | None
+    reconciled_by: str | None
+    reconciliation: str | None
+    reconciled_at: datetime | None
 
 
 class VerificationOut(_ORMModel):

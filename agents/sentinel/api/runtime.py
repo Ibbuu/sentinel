@@ -17,12 +17,13 @@ import asyncio
 import contextlib
 import logging
 from collections.abc import AsyncIterator
-from typing import Any
+from typing import Any, Literal
 from uuid import UUID
 
 from langchain_core.runnables import RunnableConfig
 from langgraph.graph.state import CompiledStateGraph
 from langgraph.types import Command
+from pydantic import BaseModel, ValidationError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from sentinel.config import Settings
@@ -31,7 +32,7 @@ from sentinel.egress.slack import EVENT_TYPES, SUBSCRIBER_NAME, SlackEgressAdapt
 from sentinel.events.catalog import EventType, build_event
 from sentinel.events.outbox import emit
 from sentinel.events.registry import SubscriberRegistry
-from sentinel.graph.state import IncidentState
+from sentinel.graph.state import IncidentState, TriggerRef, new_incident_state
 from sentinel.ingesters.alertmanager import AlertmanagerIngester
 from sentinel.ingesters.manual import ManualIngester
 from sentinel.ingesters.service import IngestResult, IngestService
@@ -49,6 +50,16 @@ class ApprovalNotFound(Exception):
 
 class ApprovalAlreadyDecided(Exception):
     """The approval already has a decision — resuming again would double-run."""
+
+
+class ApprovalResumeNotReviewable(Exception):
+    """The approval is not awaiting an admin's resume confirmation."""
+
+
+class _DecisionCommand(BaseModel):
+    decision: Literal["approved", "rejected"]
+    decided_by: str
+    notes: str | None
 
 
 class IncidentRuntime:
@@ -74,6 +85,54 @@ class IncidentRuntime:
             start_run=self._start_run,
         )
         self._tasks: set[asyncio.Task[None]] = set()
+        self._active_incidents: set[UUID] = set()
+        self._serving = True
+        self._dispatch_enabled = True
+        self._requests: set[asyncio.Task[Any]] = set()
+
+    @property
+    def serving(self) -> bool:
+        return self._serving
+
+    def set_serving(self, serving: bool) -> None:
+        self._serving = serving
+        if not serving:
+            self._dispatch_enabled = False
+            for task in self._requests:
+                task.cancel()
+
+    def admit_request(self) -> bool:
+        task = asyncio.current_task()
+        if not self._serving or task is None:
+            return False
+        self._requests.add(task)
+        return True
+
+    def release_request(self) -> None:
+        task = asyncio.current_task()
+        if task is not None:
+            self._requests.discard(task)
+
+    async def drain_requests(self) -> None:
+        if self._requests:
+            await asyncio.gather(*list(self._requests), return_exceptions=True)
+
+    def configure_leader(
+        self,
+        graph: CompiledStateGraph[IncidentState, Any, Any, Any],
+        session_factory: async_sessionmaker[AsyncSession],
+    ) -> None:
+        if self._serving or self._tasks:
+            raise RuntimeError("cannot replace an active runtime")
+        self._graph = graph
+        self._session_factory = session_factory
+        self._ingest = IngestService(
+            session_factory=session_factory,
+            registry=self._registry,
+            tenant_id=self._tenant_id,
+            start_run=self._start_run,
+        )
+        self._dispatch_enabled = True
 
     @property
     def session_factory(self) -> async_sessionmaker[AsyncSession]:
@@ -82,6 +141,10 @@ class IncidentRuntime:
     @property
     def tenant_id(self) -> UUID:
         return self._tenant_id
+
+    @property
+    def registry(self) -> SubscriberRegistry:
+        return self._registry
 
     def _thread_config(self, incident_id: UUID) -> RunnableConfig:
         # A generous recursion limit: the remediation loop (up to 3 attempts, each
@@ -92,9 +155,11 @@ class IncidentRuntime:
         }
 
     def _spawn(self, incident_id: UUID, coro: Any) -> None:
+        self._active_incidents.add(incident_id)
         task: asyncio.Task[None] = asyncio.create_task(self._guard(incident_id, coro))
         self._tasks.add(task)
         task.add_done_callback(self._tasks.discard)
+        task.add_done_callback(lambda _task: self._active_incidents.discard(incident_id))
 
     async def _guard(self, incident_id: UUID, coro: Any) -> None:
         try:
@@ -112,7 +177,11 @@ class IncidentRuntime:
         try:
             async with tenant_scoped(self._session_factory, self._tenant_id) as (session, repo):
                 incident = await repo.get_incident(incident_id)
-                if incident is None or incident.status in _TERMINAL_STATUSES:
+                if (
+                    incident is None
+                    or incident.status in _TERMINAL_STATUSES
+                    or incident.closed_at is not None
+                ):
                     return
                 if await repo.pending_approval(incident_id) is not None:
                     return  # awaiting a human — resumeable, not failed
@@ -134,7 +203,49 @@ class IncidentRuntime:
             log.exception("graph.mark_failed_failed")
 
     async def _start_run(self, incident_id: UUID, state: IncidentState) -> None:
+        if not self._dispatch_enabled:
+            return
+        async with tenant_scoped(self._session_factory, self._tenant_id) as (_session, repo):
+            claimed = await repo.claim_incident_start(incident_id)
+        if not claimed or not self._dispatch_enabled:
+            return
         self._spawn(incident_id, self._graph.ainvoke(state, self._thread_config(incident_id)))
+
+    async def recover_queued_starts(self) -> None:
+        """Dispatch starts committed before their original scheduler ran."""
+        async with tenant_scoped(self._session_factory, self._tenant_id) as (_session, repo):
+            incidents = await repo.queued_incident_starts()
+            states = []
+            for incident in incidents:
+                kind: Literal["alert", "manual"] = (
+                    "manual" if incident.alert_source == "manual" else "alert"
+                )
+                states.append(
+                    (
+                        incident.id,
+                        new_incident_state(
+                            tenant_id=self._tenant_id,
+                            incident_id=incident.id,
+                            correlation_id=incident.correlation_id,
+                            trigger=TriggerRef(kind=kind, payload=incident.alert_payload),
+                        ),
+                    )
+                )
+        for incident_id, state in states:
+            await self._start_run(incident_id, state)
+
+    async def run_start_dispatcher(self, stop: asyncio.Event) -> None:
+        while not stop.is_set():
+            try:
+                await self.recover_queued_starts()
+            except Exception:  # noqa: BLE001 — retry transient dispatcher errors
+                log.exception("graph.start_dispatch_failed")
+            try:
+                await self.dispatch_queued_approvals()
+            except Exception:  # noqa: BLE001 — retry transient dispatcher errors
+                log.exception("graph.approval_dispatch_failed")
+            with contextlib.suppress(TimeoutError):
+                await asyncio.wait_for(stop.wait(), timeout=2)
 
     async def ingest_alertmanager(self, alerts: list[dict[str, Any]]) -> list[IngestResult]:
         """Ingest each firing alert in a webhook; skip resolved ones."""
@@ -149,39 +260,102 @@ class IncidentRuntime:
         return await self._ingest.ingest(self._manual.parse(payload))
 
     async def decide(
-        self, approval_id: UUID, *, decision: str, decided_by: str, notes: str | None
+        self,
+        approval_id: UUID,
+        *,
+        decision: Literal["approved", "rejected"],
+        decided_by: str,
+        notes: str | None,
     ) -> UUID:
-        """Validate the approval is pending, then resume its thread in the
-        background. Returns the incident id. The risk node writes the decision
-        on the resume pass (ADR 0006 amendment)."""
-        async with tenant_scoped(self._session_factory, self._tenant_id) as (session, repo):
-            approval = await repo.get_approval(approval_id)
-            if approval is None:
-                raise ApprovalNotFound(str(approval_id))
-            if approval.decision is not None:
+        """Durably submit one decision; resume once its interrupt is checkpointed."""
+        command = _DecisionCommand(decision=decision, decided_by=decided_by, notes=notes)
+        async with tenant_scoped(self._session_factory, self._tenant_id) as (_session, repo):
+            incident_id = await repo.submit_approval_decision(
+                approval_id, decision=command.decision, decided_by=decided_by, notes=notes
+            )
+            if incident_id is None:
+                if await repo.get_approval(approval_id) is None:
+                    raise ApprovalNotFound(str(approval_id))
                 raise ApprovalAlreadyDecided(str(approval_id))
-            incident_id = approval.incident_id
-
-        self._spawn(
-            incident_id,
-            self._graph.ainvoke(
-                Command(resume={"decision": decision, "decided_by": decided_by, "notes": notes}),
-                self._thread_config(incident_id),
-            ),
-        )
+        await self._try_dispatch_approvals()
         return incident_id
+
+    async def confirm_approval_resume(
+        self, approval_id: UUID, *, confirmed_by: str, justification: str
+    ) -> UUID:
+        if not justification.strip():
+            raise ValueError("resume confirmation requires a justification")
+        async with tenant_scoped(self._session_factory, self._tenant_id) as (_session, repo):
+            incident_id = await repo.confirm_approval_resume(
+                approval_id, confirmed_by=confirmed_by, justification=justification
+            )
+            if incident_id is None:
+                if await repo.get_approval(approval_id) is None:
+                    raise ApprovalNotFound(str(approval_id))
+                raise ApprovalResumeNotReviewable(str(approval_id))
+        await self._try_dispatch_approvals()
+        return incident_id
+
+    async def _try_dispatch_approvals(self) -> None:
+        try:
+            await self.dispatch_queued_approvals()
+        except Exception:  # noqa: BLE001 — accepted decision remains queued for retry
+            log.exception("graph.approval_dispatch_failed")
+
+    async def dispatch_queued_approvals(self) -> None:
+        if not self._dispatch_enabled:
+            return
+        async with tenant_scoped(self._session_factory, self._tenant_id) as (_session, repo):
+            approvals = await repo.queued_approval_resumes()
+            queued = [
+                (approval.id, approval.incident_id, approval.decision_request)
+                for approval in approvals
+            ]
+        for approval_id, incident_id, request in queued:
+            if not self._dispatch_enabled:
+                return
+            try:
+                command = _DecisionCommand.model_validate(request)
+            except ValidationError:
+                log.exception(
+                    "graph.invalid_approval_decision", extra={"approval_id": str(approval_id)}
+                )
+                continue
+            if incident_id in self._active_incidents:
+                continue
+            config = self._thread_config(incident_id)
+            snapshot = await self._graph.aget_state(config)
+            matching = any(
+                isinstance(interrupt.value, dict)
+                and interrupt.value.get("approval_id") == str(approval_id)
+                for task in snapshot.tasks
+                for interrupt in task.interrupts
+            )
+            if not matching or incident_id in self._active_incidents:
+                continue
+            async with tenant_scoped(self._session_factory, self._tenant_id) as (_session, repo):
+                claimed = await repo.claim_approval_resume(approval_id)
+            if claimed and self._dispatch_enabled:
+                self._spawn(
+                    incident_id,
+                    self._graph.ainvoke(Command(resume=command.model_dump()), config),
+                )
 
     async def wait_idle(self) -> None:
         """Await all in-flight background runs. For tests that need the graph
         to reach its next pause/completion deterministically rather than
         sleeping."""
         while self._tasks:
-            await asyncio.gather(*list(self._tasks), return_exceptions=True)
+            tasks = set(self._tasks)
+            await asyncio.gather(*tasks, return_exceptions=True)
+            self._tasks.difference_update(tasks)
 
     async def aclose(self) -> None:
-        for task in list(self._tasks):
+        tasks = set(self._tasks)
+        for task in tasks:
             task.cancel()
-        await asyncio.gather(*self._tasks, return_exceptions=True)
+        await asyncio.gather(*tasks, return_exceptions=True)
+        self._tasks.difference_update(tasks)
 
 
 def build_registry(settings: Settings) -> SubscriberRegistry:
@@ -203,7 +377,8 @@ async def build_runtime(settings: Settings) -> AsyncIterator[IncidentRuntime]:
     outbox relay loop, and the startup resume-scan. Used by ``api.main``; the
     integration tests build :class:`IncidentRuntime` directly with fakes."""
     from langgraph.checkpoint.postgres.aio import AsyncPostgresSaver
-    from psycopg.rows import dict_row
+    from psycopg import AsyncConnection
+    from psycopg.rows import DictRow, dict_row
     from psycopg_pool import AsyncConnectionPool
 
     from sentinel.api.startup import resume_scan
@@ -212,6 +387,11 @@ async def build_runtime(settings: Settings) -> AsyncIterator[IncidentRuntime]:
     from sentinel.events.retention import S3Archiver
     from sentinel.graph.builder import build_incident_graph
     from sentinel.graph.deps import WriteNodeDeps
+    from sentinel.ha.activation import pause_for_acquisition
+    from sentinel.ha.checkpoint import FencedPostgresSaver
+    from sentinel.ha.fencing import create_fenced_session_factory
+    from sentinel.ha.leadership import PostgresLeadership
+    from sentinel.ha.supervisor import supervise_session
     from sentinel.llm import build_chat_model
     from sentinel.mcp.kubernetes import KubernetesMCPClient
 
@@ -227,16 +407,12 @@ async def build_runtime(settings: Settings) -> AsyncIterator[IncidentRuntime]:
     # failing every in-flight graph run — real resilience, and it rides out a
     # local port-forward's brief reconnects (ADR 0012). The kwargs mirror what
     # AsyncPostgresSaver.from_conn_string sets on its single connection.
-    async with AsyncConnectionPool(
+    async with AsyncConnectionPool[AsyncConnection[DictRow]](
         conninfo=raw_url,
         max_size=10,
         kwargs={"autocommit": True, "prepare_threshold": 0, "row_factory": dict_row},
     ) as pool:
-        # row_factory=dict_row is set via kwargs above (what the saver needs),
-        # but mypy can't infer it through the kwargs dict, so the pool's static
-        # type is the default tuple-row — the ignore is that gap, not a real one.
-        saver = AsyncPostgresSaver(pool)  # type: ignore[arg-type]
-        await saver.setup()
+        saver = AsyncPostgresSaver(pool)
         deps = WriteNodeDeps(
             session_factory=session_factory,
             registry=registry,
@@ -259,15 +435,82 @@ async def build_runtime(settings: Settings) -> AsyncIterator[IncidentRuntime]:
             tenant_id=settings.tenant_id,
             identity_labels=settings.alert_identity_labels,
         )
-        relay_task = asyncio.create_task(
-            run_relay(session_factory, registry, settings.tenant_id, stop=stop)
-        )
-        await resume_scan(session_factory, settings.tenant_id, registry)
+        runtime.set_serving(False)
+
+        async def supervise() -> None:
+            while not stop.is_set():
+                try:
+                    async with PostgresLeadership(
+                        settings.database_url, settings.tenant_id
+                    ) as leadership:
+                        valid = False
+
+                        def deactivate() -> None:
+                            nonlocal valid
+                            valid = False
+                            runtime.set_serving(False)
+
+                        async def activate() -> None:
+                            nonlocal valid
+                            valid = True
+                            workers: list[asyncio.Task[None]] = []
+                            leader_stop = asyncio.Event()
+                            try:
+                                token = await leadership.advance_epoch()
+                                fenced_factory = create_fenced_session_factory(engine, token)
+                                await pause_for_acquisition(fenced_factory, token, registry)
+                                await leadership.setup_checkpoint_schema()
+                                fenced_saver = FencedPostgresSaver(pool, token)
+                                deps.session_factory = fenced_factory
+                                runtime.configure_leader(
+                                    build_incident_graph(deps, fenced_saver), fenced_factory
+                                )
+                                await resume_scan(fenced_factory, settings.tenant_id, registry)
+                                if not valid:
+                                    return
+                                await runtime.recover_queued_starts()
+                                if not valid:
+                                    return
+                                workers = [
+                                    asyncio.create_task(
+                                        run_relay(
+                                            fenced_factory,
+                                            registry,
+                                            settings.tenant_id,
+                                            stop=leader_stop,
+                                        )
+                                    ),
+                                    asyncio.create_task(runtime.run_start_dispatcher(leader_stop)),
+                                ]
+                                runtime.set_serving(True)
+                                done, _ = await asyncio.wait(
+                                    workers, return_when=asyncio.FIRST_COMPLETED
+                                )
+                                for worker in done:
+                                    worker.result()
+                                raise RuntimeError("leader worker stopped unexpectedly")
+                            finally:
+                                deactivate()
+                                leader_stop.set()
+                                for worker in workers:
+                                    worker.cancel()
+                                await asyncio.gather(*workers, return_exceptions=True)
+                                await runtime.drain_requests()
+                                await runtime.aclose()
+
+                        await supervise_session(leadership, stop, activate, deactivate)
+                except Exception:  # noqa: BLE001 — no work runs without a monitored session
+                    runtime.set_serving(False)
+                    log.exception("leadership.session_failed")
+                if not stop.is_set():
+                    with contextlib.suppress(TimeoutError):
+                        await asyncio.wait_for(stop.wait(), timeout=2)
+
+        supervisor = asyncio.create_task(supervise())
         try:
             yield runtime
         finally:
+            runtime.set_serving(False)
             stop.set()
-            await runtime.aclose()
-            with contextlib.suppress(Exception):
-                await relay_task
+            await supervisor
             await engine.dispose()

@@ -16,7 +16,12 @@ def echo_approvals(rows: list[dict[str, Any]]) -> None:
         return
     for row in rows:
         action = row.get("proposed_action", {})
-        flag = " [resumeable]" if row.get("resumeable") else ""
+        dispatch = row.get("resume_dispatch")
+        flag = (
+            f" [resume={dispatch}]"
+            if dispatch
+            else (" [resumeable]" if row.get("resumeable") else "")
+        )
         typer.echo(
             f"{row['id']}  incident={row['incident_id']}  "
             f"risk={row['risk_score']}  {action.get('action_type', '?')}{flag}"

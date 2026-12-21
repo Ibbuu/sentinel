@@ -12,8 +12,8 @@ def test_all_adr0004_tables_are_mapped() -> None:
     mapped = set(Base.metadata.tables.keys())
     for table in ALL_TABLES:
         assert table in mapped, f"{table} is not mapped"
-    # 11 from 0001 + event_deliveries from 0002 (ADR 0004 amendment).
-    assert len(ALL_TABLES) == 12
+    # 11 from 0001, plus event_deliveries, write_gates and leadership_epochs.
+    assert len(ALL_TABLES) == 14
     assert "event_deliveries" in ALL_TABLES
 
 

@@ -7,14 +7,15 @@ production, or a fake-backed context manager in the "no-LLM" integration tests
 startup resume-scan (inside the factory) has completed.
 """
 
-from collections.abc import AsyncIterator, Callable
+from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import AbstractAsyncContextManager, asynccontextmanager
 
-from fastapi import Depends, FastAPI
+from fastapi import Depends, FastAPI, Request
+from fastapi.responses import JSONResponse, Response
 
 from sentinel.api.auth import OidcValidator
 from sentinel.api.dependencies import alert_webhook_auth, require_viewer
-from sentinel.api.routes import alerts, approvals, health, identity, incidents
+from sentinel.api.routes import alerts, approvals, health, identity, incidents, write_gate
 from sentinel.api.runtime import IncidentRuntime, build_runtime
 from sentinel.config import Settings, get_settings
 
@@ -38,6 +39,21 @@ def create_app(
                 app.state.ready = False
 
     app = FastAPI(title="Project Sentinel", version="1.0.0", lifespan=lifespan)
+
+    @app.middleware("http")
+    async def require_active(
+        request: Request, call_next: Callable[[Request], Awaitable[Response]]
+    ) -> Response:
+        if not request.url.path.startswith("/v1/"):
+            return await call_next(request)
+        runtime = getattr(request.app.state, "runtime", None)
+        if runtime is None or not runtime.admit_request():
+            return JSONResponse(status_code=503, content={"detail": "instance is not active"})
+        try:
+            return await call_next(request)
+        finally:
+            runtime.release_request()
+
     # The OIDC validator (ADR 0017): built once from settings, read by the auth
     # dependency. None when OIDC is unconfigured → operator routes fail closed.
     app.state.oidc_validator = OidcValidator.from_settings(resolved)
@@ -51,4 +67,5 @@ def create_app(
     app.include_router(alerts.router, prefix="/v1", dependencies=[Depends(alert_webhook_auth)])
     app.include_router(incidents.router, prefix="/v1", dependencies=viewer_auth)
     app.include_router(approvals.router, prefix="/v1", dependencies=viewer_auth)
+    app.include_router(write_gate.router, prefix="/v1", dependencies=viewer_auth)
     return app

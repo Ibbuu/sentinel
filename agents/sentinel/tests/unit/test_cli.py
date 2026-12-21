@@ -13,6 +13,7 @@ from sentinel.cli.auth import TokenStore
 from sentinel.cli.client import ApiError
 from sentinel.cli.commands import approvals as approvals_cmd
 from sentinel.cli.commands import incidents as incidents_cmd
+from sentinel.cli.commands import write_gate as write_gate_cmd
 from sentinel.cli.main import app
 
 runner = CliRunner()
@@ -43,7 +44,23 @@ class FakeClient:
 
     def decide(self, approval_id: str, *, decision: str, notes: str | None) -> Any:
         self.calls.append(("decide", approval_id, decision, notes))
-        return {"status": "resuming", "incident_id": "i1"}
+        return {"status": "accepted", "incident_id": "i1"}
+
+    def confirm_approval_resume(self, approval_id: str, *, justification: str) -> Any:
+        self.calls.append(("confirm_resume", approval_id, justification))
+        return {"status": "accepted", "incident_id": "i1"}
+
+    def write_gate_status(self) -> Any:
+        self.calls.append(("gate_status",))
+        return {"paused": True}
+
+    def change_write_gate(self, action: str, *, justification: str) -> Any:
+        self.calls.append(("gate", action, justification))
+        return {"paused": action == "pause"}
+
+    def reconcile_remediation(self, remediation_id: str, *, justification: str) -> Any:
+        self.calls.append(("reconcile", remediation_id, justification))
+        return {"status": "reconciled"}
 
     def list_incidents(self, *, status: str | None = None, reporter: str | None = None) -> Any:
         self.calls.append(("list", status, reporter))
@@ -59,6 +76,7 @@ def fake(monkeypatch: pytest.MonkeyPatch) -> FakeClient:
     client = FakeClient()
     monkeypatch.setattr(approvals_cmd, "get_client", lambda: client)
     monkeypatch.setattr(incidents_cmd, "get_client", lambda: client)
+    monkeypatch.setattr(write_gate_cmd, "get_client", lambda: client)
     return client
 
 
@@ -80,6 +98,49 @@ def test_approvals_decide_requires_exactly_one_flag(fake: FakeClient) -> None:
     neither = runner.invoke(app, ["approvals", "decide", "a1"])
     assert both.exit_code != 0
     assert neither.exit_code != 0
+
+
+def test_approvals_confirm_resume_sends_justification(fake: FakeClient) -> None:
+    result = runner.invoke(
+        app,
+        ["approvals", "confirm-resume", "a1", "--justification", "old executor stopped"],
+    )
+    assert result.exit_code == 0
+    assert ("confirm_resume", "a1", "old executor stopped") in fake.calls
+
+
+def test_approvals_confirm_resume_rejects_blank_justification(fake: FakeClient) -> None:
+    result = runner.invoke(app, ["approvals", "confirm-resume", "a1", "--justification", " "])
+    assert result.exit_code != 0
+    assert fake.calls == []
+
+
+@pytest.mark.parametrize(
+    ("args", "expected"),
+    [
+        (["status"], ("gate_status",)),
+        (["pause", "--justification", "reviewed"], ("gate", "pause", "reviewed")),
+        (["unpause", "--justification", "reviewed"], ("gate", "unpause", "reviewed")),
+        (
+            ["reconcile", "r1", "--justification", "reviewed"],
+            ("reconcile", "r1", "reviewed"),
+        ),
+    ],
+)
+def test_write_gate_commands(fake: FakeClient, args: list[str], expected: tuple[Any, ...]) -> None:
+    result = runner.invoke(app, ["write-gate", *args])
+    assert result.exit_code == 0, result.output
+    assert fake.calls == [expected]
+
+
+@pytest.mark.parametrize("command", ["pause", "unpause", "reconcile"])
+def test_write_gate_rejects_blank_justification(fake: FakeClient, command: str) -> None:
+    args = ["write-gate", command]
+    if command == "reconcile":
+        args.append("r1")
+    result = runner.invoke(app, [*args, "--justification", " "])
+    assert result.exit_code != 0
+    assert fake.calls == []
 
 
 def test_incidents_list_renders(fake: FakeClient) -> None:
