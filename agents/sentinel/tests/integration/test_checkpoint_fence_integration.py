@@ -14,6 +14,7 @@ from sentinel.ha.checkpoint import FencedPostgresSaver
 from sentinel.ha.fencing import StaleLeadership
 from sentinel.ha.leadership import PostgresLeadership
 from sentinel.tenancy import DEFAULT_TENANT_ID
+from sentinel.tests.integration.leadership_helpers import acquire_after_loss
 
 pytestmark = pytest.mark.integration
 
@@ -47,7 +48,7 @@ async def test_langgraph_can_resume_with_successor_checkpoint_saver(
         async with await psycopg.AsyncConnection.connect(raw_url, autocommit=True) as admin:
             await admin.execute("SELECT pg_terminate_backend(%s)", (old.backend_pid,))
         async with PostgresLeadership(postgres_url, DEFAULT_TENANT_ID) as successor:
-            assert await successor.try_acquire()
+            await acquire_after_loss(successor)
             next_token = await successor.advance_epoch()
             next_graph = builder.compile(checkpointer=FencedPostgresSaver(pool, next_token))
             assert (await next_graph.aget_state(config)).values["value"] == 2
@@ -78,7 +79,7 @@ async def test_stale_checkpoint_operations_cannot_change_successor_state(
             async with await psycopg.AsyncConnection.connect(raw_url, autocommit=True) as admin:
                 await admin.execute("SELECT pg_terminate_backend(%s)", (old.backend_pid,))
             async with PostgresLeadership(postgres_url, DEFAULT_TENANT_ID) as successor:
-                assert await successor.try_acquire()
+                await acquire_after_loss(successor)
                 next_token = await successor.advance_epoch()
                 current = FencedPostgresSaver(pool, next_token)
                 assert await current.aget_tuple(config) is not None

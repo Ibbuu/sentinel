@@ -16,6 +16,7 @@ from sentinel.ha.activation import pause_for_acquisition
 from sentinel.ha.fencing import StaleLeadership, create_fenced_session_factory, fenced_tenant_scoped
 from sentinel.ha.leadership import PostgresLeadership
 from sentinel.tenancy import DEFAULT_TENANT_ID
+from sentinel.tests.integration.leadership_helpers import acquire_after_loss
 
 pytestmark = pytest.mark.integration
 
@@ -31,7 +32,7 @@ async def test_successor_rejects_stale_unpause(
         ) as admin:
             await admin.execute("SELECT pg_terminate_backend(%s)", (old.backend_pid,))
         async with PostgresLeadership(postgres_url, DEFAULT_TENANT_ID) as successor:
-            assert await successor.try_acquire()
+            await acquire_after_loss(successor)
             next_token = await successor.advance_epoch()
             assert next_token.epoch > token.epoch
             async with fenced_tenant_scoped(session_factory, next_token) as (_, repo):
@@ -57,7 +58,7 @@ async def test_successor_waits_for_inflight_fenced_transaction(
                     postgres_url.replace("+psycopg", ""), autocommit=True
                 ) as admin:
                     await admin.execute("SELECT pg_terminate_backend(%s)", (old.backend_pid,))
-                assert await successor.try_acquire()
+                await acquire_after_loss(successor)
                 advance = asyncio.create_task(successor.advance_epoch())
                 async with await psycopg.AsyncConnection.connect(
                     postgres_url.replace("+psycopg", ""), autocommit=True
@@ -119,7 +120,7 @@ async def test_fenced_factory_guards_repository_and_direct_sessions(
         ) as admin:
             await admin.execute("SELECT pg_terminate_backend(%s)", (old.backend_pid,))
         async with PostgresLeadership(postgres_url, DEFAULT_TENANT_ID) as successor:
-            assert await successor.try_acquire()
+            await acquire_after_loss(successor)
             await successor.advance_epoch()
             with pytest.raises(StaleLeadership):
                 async with tenant_scoped(factory, DEFAULT_TENANT_ID) as (_, repo):

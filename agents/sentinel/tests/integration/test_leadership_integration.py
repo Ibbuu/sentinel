@@ -7,6 +7,7 @@ import psycopg
 import pytest
 
 from sentinel.ha.leadership import PostgresLeadership
+from sentinel.tests.integration.leadership_helpers import acquire_after_loss
 
 pytestmark = pytest.mark.integration
 
@@ -38,4 +39,4 @@ async def test_server_terminated_session_signals_loss_and_successor_acquires(
             await conn.execute("SELECT pg_terminate_backend(%s)", (leader.backend_pid,))
         assert await asyncio.wait_for(watcher, timeout=10)
         async with PostgresLeadership(postgres_url, tenant_id, probe_interval=0.1) as successor:
-            assert await successor.try_acquire()
+            await acquire_after_loss(successor)
