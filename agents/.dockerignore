@@ -1,0 +1,10 @@
+**
+!requirements.txt
+!alembic.ini
+!sentinel/
+!sentinel/**/
+!sentinel/**/*.py
+!sentinel/**/*.sql
+!sentinel/**/*.mako
+sentinel/tests/
+**/__pycache__/

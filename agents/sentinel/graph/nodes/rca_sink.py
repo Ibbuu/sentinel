@@ -33,6 +33,8 @@ _PLACEHOLDER = "RCA generation failed, see the event log for details."
 
 
 def _final_status(state: IncidentState) -> str:
+    if state.get("remediation_policy_blocked"):
+        return "escalated"
     approval = state.get("approval")
     verification = state.get("verification_result")
     remediation = state.get("remediation_result")
@@ -59,6 +61,10 @@ async def _generate_rca(deps: ReadOnlyNodeDeps, state: IncidentState, status: st
     proposed = state.get("proposed_action")
     recommendation = state.get("recommendation")
     remediation = state.get("remediation_result")
+    if state.get("remediation_policy_blocked"):
+        attempted = "not by this run; a previous executor may have sent a request"
+    else:
+        attempted = proposed.action_type if proposed else "none"
     messages = [
         SystemMessage(
             "You are the SRE documentation agent. Write a concise plain-text root "
@@ -73,7 +79,7 @@ async def _generate_rca(deps: ReadOnlyNodeDeps, state: IncidentState, status: st
         HumanMessage(
             f"Incident {state['incident_id']} ended with status={status}.\n"
             f"Hypothesis / root cause: {hypothesis.description if hypothesis else 'n/a'}\n"
-            f"Automated remediation attempted: {proposed.action_type if proposed else 'none'}\n"
+            f"Automated remediation attempted: {attempted}\n"
             f"Remediation outcome: "
             f"{remediation.status if remediation else 'none'}\n"
             f"Recommended remediation: {recommendation or 'n/a'}\n"
@@ -99,6 +105,12 @@ async def rca_sink(state: IncidentState, deps: ReadOnlyNodeDeps) -> dict[str, An
     # must not depend on the RCA narrator remembering to include it (ADR 0012).
     recommendation = state.get("recommendation")
     remediation = state.get("remediation_result")
+    if state.get("remediation_policy_blocked"):
+        rca_text += (
+            "\n\n## Remediation disabled\n"
+            "This run did not execute the approved action. A previous executor "
+            "may already have sent a request; reconcile its outcome.\n"
+        )
     if remediation is not None and remediation.status == "unknown":
         rca_text += (
             "\n\n## Remediation outcome unknown\n"

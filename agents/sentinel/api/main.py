@@ -5,7 +5,10 @@ this module constructs no runtime — that happens in the lifespan on startup.
 """
 
 from sentinel.api.app import create_app
+from sentinel.config import get_settings
+from sentinel.log import configure_logging
 
+configure_logging(get_settings().log_level)
 app = create_app()
 
 
@@ -14,8 +17,6 @@ def main() -> None:
     import sys
 
     import uvicorn
-
-    from sentinel.config import get_settings
 
     # async psycopg (SQLAlchemy engine + AsyncPostgresSaver) cannot run on
     # Windows' default ProactorEventLoop; the API runs locally (ADR 0006

@@ -1,0 +1,145 @@
+{{- $repository := required "image.repository is required" .Values.image.repository -}}
+{{- $digest := required "image.digest is required" .Values.image.digest -}}
+{{- if not (regexMatch "^sha256:[a-f0-9]{64}$" $digest) -}}
+{{- fail "image.digest must be a lowercase sha256 image digest" -}}
+{{- end -}}
+{{- if not (regexMatch "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$" (.Values.config.tenantId | toString)) -}}
+{{- fail "config.tenantId must be a lowercase UUID" -}}
+{{- end -}}
+{{- if or (not .Values.config.tenantName) (ne .Values.config.tenantName (trim .Values.config.tenantName)) -}}
+{{- fail "config.tenantName must be nonempty without surrounding whitespace" -}}
+{{- end -}}
+{{- if not (has .Values.config.llmProvider (list "anthropic" "openai")) -}}
+{{- fail "config.llmProvider must be anthropic or openai" -}}
+{{- end -}}
+{{- if not (regexMatch "^https://" (required "config.oidc.issuer is required" .Values.config.oidc.issuer)) -}}
+{{- fail "config.oidc.issuer must use HTTPS" -}}
+{{- end -}}
+{{- if not .Values.config.oidc.adminGroups -}}
+{{- fail "config.oidc.adminGroups must contain at least one group" -}}
+{{- end -}}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "sentinel.name" . }}
+  labels:
+    {{- include "sentinel.labels" . | nindent 4 }}
+spec:
+  replicas: {{ .Values.replicaCount }}
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      {{- include "sentinel.selectorLabels" . | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "sentinel.selectorLabels" . | nindent 8 }}
+    spec:
+      serviceAccountName: {{ .Values.serviceAccountName | quote }}
+      automountServiceAccountToken: false
+      terminationGracePeriodSeconds: 120
+      affinity:
+        podAntiAffinity:
+          requiredDuringSchedulingIgnoredDuringExecution:
+            - labelSelector:
+                matchLabels:
+                  {{- include "sentinel.selectorLabels" . | nindent 18 }}
+              topologyKey: kubernetes.io/hostname
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: sentinel
+          image: {{ printf "%s@%s" $repository $digest | quote }}
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          ports:
+            - name: http
+              containerPort: 8000
+              protocol: TCP
+          env:
+            - name: SENTINEL_DATABASE_URL
+              valueFrom:
+                secretKeyRef:
+                  name: {{ required "secrets.database.name is required" .Values.secrets.database.name | quote }}
+                  key: {{ .Values.secrets.database.key | quote }}
+            - name: {{ if eq .Values.config.llmProvider "openai" }}OPENAI_API_KEY{{ else }}ANTHROPIC_API_KEY{{ end }}
+              valueFrom:
+                secretKeyRef:
+                  name: {{ required "secrets.llm.name is required" .Values.secrets.llm.name | quote }}
+                  key: {{ .Values.secrets.llm.key | quote }}
+            - name: SENTINEL_TENANT_ID
+              value: {{ .Values.config.tenantId | quote }}
+            - name: SENTINEL_TENANT_NAME
+              value: {{ .Values.config.tenantName | quote }}
+            - name: SENTINEL_S3_BUCKET
+              value: {{ required "config.s3Bucket is required" .Values.config.s3Bucket | quote }}
+            - name: SENTINEL_AWS_REGION
+              value: {{ .Values.config.awsRegion | quote }}
+            - name: SENTINEL_LLM_PROVIDER
+              value: {{ .Values.config.llmProvider | quote }}
+            - name: SENTINEL_OIDC_ISSUER
+              value: {{ .Values.config.oidc.issuer | quote }}
+            - name: SENTINEL_OIDC_AUDIENCE
+              value: {{ required "config.oidc.audience is required" .Values.config.oidc.audience | quote }}
+            - name: SENTINEL_OIDC_GROUPS_CLAIM
+              value: {{ .Values.config.oidc.groupsClaim | quote }}
+            - name: SENTINEL_OIDC_ADMIN_GROUPS
+              value: {{ .Values.config.oidc.adminGroups | toJson | quote }}
+            - name: SENTINEL_OIDC_OPERATOR_GROUPS
+              value: {{ .Values.config.oidc.operatorGroups | toJson | quote }}
+            - name: SENTINEL_OIDC_VIEWER_GROUPS
+              value: {{ .Values.config.oidc.viewerGroups | toJson | quote }}
+            - name: SENTINEL_K8S_MCP_READONLY_URL
+              value: {{ .Values.config.k8sMcpReadonlyUrl | quote }}
+            - name: SENTINEL_K8S_MCP_WRITE_URL
+              value: {{ .Values.config.k8sMcpWriteUrl | quote }}
+            {{- if .Values.secrets.alertWebhook.name }}
+            - name: SENTINEL_ALERT_WEBHOOK_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.secrets.alertWebhook.name | quote }}
+                  key: {{ .Values.secrets.alertWebhook.key | quote }}
+            {{- end }}
+            {{- if .Values.secrets.slackWebhook.name }}
+            - name: SENTINEL_SLACK_WEBHOOK_URL
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.secrets.slackWebhook.name | quote }}
+                  key: {{ .Values.secrets.slackWebhook.key | quote }}
+            {{- end }}
+            {{- if .Values.secrets.metrics.name }}
+            - name: SENTINEL_METRICS_BEARER_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.secrets.metrics.name | quote }}
+                  key: {{ .Values.secrets.metrics.key | quote }}
+            {{- end }}
+          startupProbe:
+            httpGet:
+              path: /healthz
+              port: http
+            periodSeconds: 5
+            failureThreshold: 60
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: http
+            periodSeconds: 10
+            failureThreshold: 3
+          readinessProbe:
+            httpGet:
+              path: /readyz
+              port: http
+            periodSeconds: 5
+            failureThreshold: 2
+          resources:
+            {{- toYaml .Values.resources | nindent 12 }}

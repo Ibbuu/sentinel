@@ -15,7 +15,7 @@ from functools import lru_cache
 from typing import Literal
 from uuid import UUID
 
-from pydantic import AliasChoices, Field
+from pydantic import AliasChoices, Field, SecretStr
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 from sentinel.tenancy import DEFAULT_TENANT_ID
@@ -123,6 +123,7 @@ class Settings(BaseSettings):
 
     # --- Logging ------------------------------------------------------------
     log_level: str = "INFO"
+    metrics_bearer_token: SecretStr | None = Field(default=None, min_length=32)
 
 
 @lru_cache

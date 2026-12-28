@@ -83,7 +83,7 @@ async def test_unclaimed_start_survives_restart_and_runs_once(
         assert incident.start_dispatch == "claimed"
 
 
-async def test_recovered_start_reaches_real_graph_approval(
+async def test_recovered_start_reaches_real_graph_recommendation(
     session_factory: async_sessionmaker[AsyncSession],
     make_chat_model: Callable[[Sequence[BaseMessage]], Any],
     make_k8s_client: Callable[[Sequence[BaseTool]], Any],
@@ -104,6 +104,10 @@ async def test_recovered_start_reaches_real_graph_approval(
     )
     with pytest.raises(RuntimeError, match="process stopped"):
         await service.ingest(trigger)
+    async with tenant_scoped(session_factory, DEFAULT_TENANT_ID) as (_session, repo):
+        queued = await repo.find_active_incident_by_fingerprint(trigger.fingerprint)
+        assert queued is not None
+        incident_id = queued.id
     deps = WriteNodeDeps(
         session_factory=session_factory,
         registry=registry,
@@ -124,10 +128,11 @@ async def test_recovered_start_reaches_real_graph_approval(
     await runtime.recover_queued_starts()
     await asyncio.wait_for(runtime.wait_idle(), timeout=20)
     async with tenant_scoped(session_factory, DEFAULT_TENANT_ID) as (_session, repo):
-        incident = await repo.find_active_incident_by_fingerprint(trigger.fingerprint)
+        incident = await repo.get_incident(incident_id)
         assert incident is not None
         assert incident.start_dispatch == "claimed"
-        assert await repo.pending_approval(incident.id) is not None
+        assert incident.status == "escalated"
+        assert await repo.pending_approval(incident.id) is None
         assert await repo.list_remediations(incident.id) == []
 
 

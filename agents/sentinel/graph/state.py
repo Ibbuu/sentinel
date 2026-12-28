@@ -92,6 +92,8 @@ class IncidentState(TypedDict):
     # How many remediation attempts have been executed. The graph loops
     # risk→automation→verification up to a cap, then escalates (ADR 0012).
     remediation_attempts: int
+    # Older checkpoints may reach the disabled automation node.
+    remediation_policy_blocked: bool
     # The agent found the service already healthy (a transient/false alarm) — the
     # incident is resolved with no action, so the sink closes rather than
     # escalates (ADR 0012).
@@ -125,6 +127,7 @@ def new_incident_state(
         verification_result=None,
         recommendation=None,
         remediation_attempts=0,
+        remediation_policy_blocked=False,
         resolved=False,
         messages=[],
     )

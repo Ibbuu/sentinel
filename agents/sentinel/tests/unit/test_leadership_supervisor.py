@@ -10,6 +10,7 @@ from sentinel.ha.supervisor import supervise_session
 async def test_loss_closes_admission_before_draining_worker() -> None:
     entered, lost, draining, finish = (asyncio.Event() for _ in range(4))
     admitted = True
+    losses = 0
 
     class Leadership:
         async def try_acquire(self) -> bool:
@@ -32,13 +33,21 @@ async def test_loss_closes_admission_before_draining_worker() -> None:
         nonlocal admitted
         admitted = False
 
-    task = asyncio.create_task(supervise_session(Leadership(), asyncio.Event(), worker, deactivate))
+    def on_loss() -> None:
+        nonlocal losses
+        assert not admitted
+        losses += 1
+
+    task = asyncio.create_task(
+        supervise_session(Leadership(), asyncio.Event(), worker, deactivate, on_loss=on_loss)
+    )
     await asyncio.wait_for(entered.wait(), 1)
     lost.set()
     await asyncio.wait_for(draining.wait(), 1)
     assert not task.done()
     finish.set()
     await asyncio.wait_for(task, 1)
+    assert losses == 1
 
 
 async def test_monitor_failure_still_deactivates_and_drains() -> None:

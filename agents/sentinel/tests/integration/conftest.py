@@ -201,6 +201,33 @@ def fake_archiver() -> FakeArchiver:
     return FakeArchiver()
 
 
+@pytest.fixture
+def legacy_pending_approval_graph(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Simulate an approval persisted by a pre-policy graph before its interrupt."""
+    from sentinel.graph.nodes.risk import risk
+
+    async def legacy_risk(state, deps):  # type: ignore[no-untyped-def]
+        async with tenant_scoped(deps.session_factory, deps.tenant_id) as (_session, repo):
+            approval = await repo.pending_approval(state["incident_id"])
+            if approval is None:
+                await repo.add_approval(
+                    incident_id=state["incident_id"],
+                    proposed_action={
+                        "action_type": "pods_delete",
+                        "action_input": {"name": "cart", "namespace": "default"},
+                        "recommendation": "Review the workload.",
+                    },
+                    reason="legacy approval",
+                    expected_impact="pod recreated",
+                    risk_score=0.5,
+                    rollback_plan="review",
+                    verification={},
+                )
+        return await risk(state, deps)
+
+    monkeypatch.setattr("sentinel.graph.builder.risk", legacy_risk)
+
+
 @pytest.fixture(autouse=True)
 def _fast_verification_polls(monkeypatch: pytest.MonkeyPatch) -> None:
     """The verification node polls with real sleeps to confirm recovery is

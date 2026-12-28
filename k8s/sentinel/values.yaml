@@ -1,0 +1,54 @@
+# Keep stopped until the maintenance workflow has migrated the database.
+replicaCount: 0
+
+image:
+  repository: ""
+  digest: ""
+  pullPolicy: IfNotPresent
+
+# These Secrets must already exist in the release namespace.
+secrets:
+  database:
+    name: ""
+    key: url
+  llm:
+    name: ""
+    key: api-key
+  alertWebhook:
+    name: ""
+    key: token
+  slackWebhook:
+    name: ""
+    key: url
+  metrics:
+    name: ""
+    key: token
+
+config:
+  # Existing installations retain the seeded identity. Fresh databases may
+  # specify a custom tenant; changing an existing identity is not supported.
+  tenantId: ""
+  tenantName: ""
+  s3Bucket: ""
+  awsRegion: us-east-1
+  llmProvider: anthropic
+  oidc:
+    issuer: ""
+    audience: ""
+    groupsClaim: groups
+    adminGroups: []
+    operatorGroups: []
+    viewerGroups: []
+  k8sMcpReadonlyUrl: "http://k8s-mcp-readonly.sentinel-system.svc.cluster.local:8080"
+  k8sMcpWriteUrl: "http://k8s-mcp-write.sentinel-system.svc.cluster.local:8080"
+
+# An externally managed service account may be used for cloud workload
+# identity. Its permissions and token injection must be verified separately.
+serviceAccountName: default
+
+resources:
+  requests:
+    cpu: 100m
+    memory: 256Mi
+  limits:
+    memory: 1Gi

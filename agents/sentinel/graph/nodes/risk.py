@@ -1,10 +1,8 @@
-"""Risk & Approval node (design §4.4, ADR 0006).
+"""Risk assessment and legacy approval resumption.
 
-Produces a hypothesis and a proposed remediation, writes the pending
-``approvals`` row (creating it here, not in the API — the node that writes
-the row emits the event), emits ``ApprovalRequested``, then calls
-``interrupt()`` to pause for a human decision. On resume it records the
-decision and emits ``ApprovalGranted`` / ``ApprovalRejected``.
+New incidents receive a recommendation without an approval for a write.
+Previously pending approvals may still resume so their decisions can be
+recorded; the current graph blocks their execution.
 
 **Idempotency across the interrupt.** LangGraph re-executes this node from
 the top on resume, so every line before ``interrupt()`` runs twice. To avoid
@@ -151,11 +149,11 @@ _WRITE_TOOL_CATALOG = (
     'or JSON STRING>"} — resource MUST be a string, not an object.\n'
     "- resources_delete {apiVersion, kind, name, namespace} — delete a resource, "
     "e.g. remove a NetworkPolicy that is wrongly blocking a service's traffic.\n"
-    "You have write access (in this namespace) to pods, deployments, "
+    "An operator may have access (in this namespace) to pods, deployments, "
     "statefulsets, services, configmaps, secrets, persistentvolumeclaims, "
     "resourcequotas, networkpolicies, ingresses, horizontalpodautoscalers, and "
-    "poddisruptionbudgets. You CANNOT change nodes or cluster-scoped resources — "
-    "recommend those. Never invent a value you do not have (a secret's contents, "
+    "poddisruptionbudgets. Do not assume access to nodes or cluster-scoped resources. "
+    "Never invent a value you do not have (a secret's contents, "
     "the correct image tag) — recommend instead.\n"
     "- pods_exec {command, container, name, namespace} / pods_run {image, name, "
     "namespace, port} — run a command in a pod / start a debug pod."
@@ -166,6 +164,9 @@ def _system_prompt(focus: str) -> str:
     read = ", ".join(sorted(_READ_TOOL_NAMES))
     return (
         "You are a senior Kubernetes SRE taking full ownership of an incident.\n"
+        "Sentinel is currently recommendation-only: none of the actions you "
+        "describe will be executed. Recommend that configuration and "
+        "infrastructure changes go through the operator's GitOps/PR process.\n"
         f"The incident concerns: {focus}.\n"
         "Work in three steps.\n"
         "1) DIAGNOSE the root cause from the evidence ONLY. Use resource names "
@@ -370,9 +371,7 @@ async def risk(state: IncidentState, deps: ReadOnlyNodeDeps) -> dict[str, Any]:
         existing = await repo.pending_approval(incident_id)
 
         if existing is None:
-            # First execution: assess, write the hypothesis, then either request
-            # approval for an action or — if not remediable — escalate straight to
-            # the sink with the recommendation (no action to approve).
+            # New incidents produce a recommendation, not an approval to write.
             assessment = await _assess(deps, state)
             supporting = [e.evidence_id for e in state.get("evidence", [])]
             hypothesis_row = await repo.add_hypothesis(
@@ -399,53 +398,23 @@ async def risk(state: IncidentState, deps: ReadOnlyNodeDeps) -> dict[str, Any]:
                 deps.registry,
             )
             recommendation = assessment.recommendation
+            if assessment.already_resolved:
+                recommendation += (
+                    "\n\nThe model reported the service healthy, but recovery was not "
+                    "independently verified. A human must review before closing."
+                )
 
-            if not assessment.remediable:
-                # No action to approve. Either the service is already healthy (a
-                # transient alarm → resolve/close) or the fix needs a human
-                # (escalate with the recommendation). No approval, no interrupt.
-                return {
-                    "hypothesis": Hypothesis(
-                        hypothesis_id=hypothesis_row.id,
-                        description=assessment.hypothesis,
-                        confidence=assessment.confidence,
-                    ),
-                    "recommendation": recommendation,
-                    "resolved": assessment.already_resolved,
-                    "proposed_action": None,
-                    "approval": None,
-                }
-
-            approval = await repo.add_approval(
-                incident_id=incident_id,
-                proposed_action={
-                    "action_type": assessment.action_type,
-                    "action_input": assessment.action_input,
-                    "recommendation": recommendation,
-                },
-                reason=assessment.reason,
-                expected_impact=assessment.expected_impact,
-                risk_score=assessment.risk_score,
-                rollback_plan=assessment.rollback_plan,
-                verification={"checks": [c.model_dump() for c in assessment.verification]},
-            )
-            await emit(
-                session,
-                build_event(
-                    EventType.APPROVAL_REQUESTED,
-                    tenant_id=deps.tenant_id,
-                    correlation_id=correlation_id,
-                    aggregate_type="approval",
-                    aggregate_id=approval.id,
-                    payload={
-                        "approval_id": str(approval.id),
-                        "incident_id": str(incident_id),
-                        "risk_score": assessment.risk_score,
-                    },
-                    actor="risk-agent",
+            return {
+                "hypothesis": Hypothesis(
+                    hypothesis_id=hypothesis_row.id,
+                    description=assessment.hypothesis,
+                    confidence=assessment.confidence,
                 ),
-                deps.registry,
-            )
+                "recommendation": recommendation,
+                "resolved": False,
+                "proposed_action": None,
+                "approval": None,
+            }
         else:
             approval = existing
             # Resume pass: recover the recommendation stored with the action.

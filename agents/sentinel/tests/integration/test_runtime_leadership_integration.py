@@ -211,7 +211,22 @@ async def test_runtime_takeover_pauses_and_fences_old_transactions(
                 await repo.unpause_writes(actor="stale", reason="must fail")
 
 
-async def test_active_runtime_executes_approved_graph_with_fenced_checkpoints(
+async def test_active_runtime_rejects_mismatched_deployment_identity(
+    postgres_url: str,
+    migrated_async_engine: AsyncEngine,
+) -> None:
+    settings = Settings(
+        database_url=postgres_url,
+        s3_bucket="test",
+        tenant_name="different-deployment",
+    )  # type: ignore[call-arg]
+    app = create_app(settings=settings)
+    with pytest.raises(RuntimeError, match="tenant identity"):
+        async with app.router.lifespan_context(app):
+            pytest.fail("mismatched tenant must not start")
+
+
+async def test_active_runtime_recommends_with_fenced_checkpoints(
     postgres_url: str,
     migrated_async_engine: AsyncEngine,
     monkeypatch: pytest.MonkeyPatch,
@@ -254,17 +269,10 @@ async def test_active_runtime_executes_approved_graph_with_fenced_checkpoints(
         incident_id = response.json()["ingested"][0]["incident_id"]
         await asyncio.wait_for(app.state.runtime.wait_idle(), timeout=20)
         approvals = (await client.get("/v1/approvals", headers=operator)).json()
-        assert len(approvals) == 1
-        response = await client.post(
-            f"/v1/approvals/{approvals[0]['id']}/decide",
-            headers=operator,
-            json={"decision": "approved"},
-        )
-        assert response.status_code == 202
-        await asyncio.wait_for(app.state.runtime.wait_idle(), timeout=20)
+        assert approvals == []
         incident = (await client.get(f"/v1/incidents/{incident_id}", headers=operator)).json()
-        assert incident["incident"]["status"] == "closed"
-        assert incident["remediations"][0]["status"] == "succeeded"
+        assert incident["incident"]["status"] == "escalated"
+        assert incident["remediations"] == []
 
 
 async def test_failed_acquisition_pause_never_enables_admission(

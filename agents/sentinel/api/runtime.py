@@ -24,6 +24,7 @@ from langchain_core.runnables import RunnableConfig
 from langgraph.graph.state import CompiledStateGraph
 from langgraph.types import Command
 from pydantic import BaseModel, ValidationError
+from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from sentinel.config import Settings
@@ -36,6 +37,7 @@ from sentinel.graph.state import IncidentState, TriggerRef, new_incident_state
 from sentinel.ingesters.alertmanager import AlertmanagerIngester
 from sentinel.ingesters.manual import ManualIngester
 from sentinel.ingesters.service import IngestResult, IngestService
+from sentinel.metrics import RuntimeMetrics
 
 log = logging.getLogger(__name__)
 
@@ -89,6 +91,7 @@ class IncidentRuntime:
         self._serving = True
         self._dispatch_enabled = True
         self._requests: set[asyncio.Task[Any]] = set()
+        self.metrics = RuntimeMetrics()
 
     @property
     def serving(self) -> bool:
@@ -165,6 +168,7 @@ class IncidentRuntime:
         try:
             await coro
         except Exception:  # noqa: BLE001 — a background run must not crash the loop
+            self.metrics.graph_run_failures.inc()
             log.exception("graph.run_failed")
             # A node raised (MCP outage, exhausted LLM retries, a bug). Without
             # this the incident would sit at 'open' forever, invisible to the
@@ -396,6 +400,18 @@ async def build_runtime(settings: Settings) -> AsyncIterator[IncidentRuntime]:
     from sentinel.mcp.kubernetes import KubernetesMCPClient
 
     engine = create_engine(settings.database_url)
+    try:
+        async with engine.connect() as connection:
+            identity = (
+                await connection.execute(
+                    text("SELECT tenant_id, tenant_name FROM deployment_identity")
+                )
+            ).one_or_none()
+            if identity is None or tuple(identity) != (settings.tenant_id, settings.tenant_name):
+                raise RuntimeError("configured tenant identity does not match the database")
+    except BaseException:
+        await engine.dispose()
+        raise
     session_factory = create_session_factory(engine)
     registry = build_registry(settings)
     # AsyncPostgresSaver wants a raw psycopg conn string, not the SQLAlchemy URL.
@@ -478,6 +494,7 @@ async def build_runtime(settings: Settings) -> AsyncIterator[IncidentRuntime]:
                                             registry,
                                             settings.tenant_id,
                                             stop=leader_stop,
+                                            metrics=runtime.metrics,
                                         )
                                     ),
                                     asyncio.create_task(runtime.run_start_dispatcher(leader_stop)),
@@ -498,9 +515,16 @@ async def build_runtime(settings: Settings) -> AsyncIterator[IncidentRuntime]:
                                 await runtime.drain_requests()
                                 await runtime.aclose()
 
-                        await supervise_session(leadership, stop, activate, deactivate)
+                        await supervise_session(
+                            leadership,
+                            stop,
+                            activate,
+                            deactivate,
+                            on_loss=runtime.metrics.leadership_losses.inc,
+                        )
                 except Exception:  # noqa: BLE001 — no work runs without a monitored session
                     runtime.set_serving(False)
+                    runtime.metrics.leadership_session_failures.inc()
                     log.exception("leadership.session_failed")
                 if not stop.is_set():
                     with contextlib.suppress(TimeoutError):

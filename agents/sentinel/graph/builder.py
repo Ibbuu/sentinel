@@ -5,10 +5,9 @@ Two builders share the same nodes:
 * :func:`build_investigation_graph` — the chunk-3 investigation subgraph
   (``START → supervisor → planner → kubernetes → supervisor → END``), compiled
   without a checkpointer so the subchain is testable in isolation.
-* :func:`build_incident_graph` — the full Phase 1 graph, adding the
-  risk → automation → verification → RCA-sink chain and compiling with a
-  checkpointer (``AsyncPostgresSaver`` in production) so ``interrupt()`` can
-  pause and resume (design §3.2, §3.3).
+* :func:`build_incident_graph` — the incident graph, now recommendation-only.
+  Legacy approval and verification nodes remain so older checkpoints can be
+  resumed without executing their approved writes (ADR 0026).
 
 The Supervisor is visited twice (§3.2): first it routes to the Planner; then,
 once the Kubernetes agent has gathered evidence, ``route_after_supervisor``
@@ -28,7 +27,7 @@ from langgraph.graph import END, START, StateGraph
 from langgraph.graph.state import CompiledStateGraph
 
 from sentinel.graph.deps import ReadOnlyNodeDeps, WriteNodeDeps
-from sentinel.graph.nodes.automation import automation
+from sentinel.graph.nodes.automation import recommendation_only_automation
 from sentinel.graph.nodes.kubernetes import kubernetes
 from sentinel.graph.nodes.planner import planner
 from sentinel.graph.nodes.rca_sink import rca_sink
@@ -64,8 +63,7 @@ _MAX_REMEDIATION_ATTEMPTS = 3
 
 
 def route_after_risk(state: IncidentState) -> str:
-    """Approved → execute the remediation; rejected OR recommend-only (no
-    approval was created) → straight to the RCA sink (design §3.2)."""
+    """Route old approved checkpoints to the blocked automation node."""
     approval: ApprovalDecision | None = state.get("approval")
     if approval is not None and approval.decision == "approved":
         return "automation"
@@ -85,6 +83,8 @@ def route_after_verification(state: IncidentState) -> str:
 
 
 def route_after_automation(state: IncidentState) -> str:
+    if state.get("remediation_policy_blocked"):
+        return "escalate"
     result = state.get("remediation_result")
     if result is None or result.status in {"unknown", "executing", "blocked"}:
         return "escalate"
@@ -103,7 +103,7 @@ def build_incident_graph(
     graph.add_node("planner", partial(planner, deps=deps))
     graph.add_node("kubernetes", partial(kubernetes, deps=deps))
     graph.add_node("risk", partial(risk, deps=deps))
-    graph.add_node("automation", partial(automation, deps=deps))
+    graph.add_node("automation", partial(recommendation_only_automation, deps=deps))
     graph.add_node("verification", partial(verification, deps=deps))
     graph.add_node("rca_sink", partial(rca_sink, deps=deps))
 

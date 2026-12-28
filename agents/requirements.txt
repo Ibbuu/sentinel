@@ -37,3 +37,5 @@ uvicorn[standard]==0.34.0
 typer==0.15.1
 authlib==1.7.2
 filelock==3.18.0
+PyYAML==6.0.2
+prometheus-client==0.21.1

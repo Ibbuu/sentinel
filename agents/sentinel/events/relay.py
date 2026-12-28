@@ -36,6 +36,7 @@ from sentinel.events.envelope import utcnow
 from sentinel.events.outbox import to_envelope
 from sentinel.events.registry import SubscriberRegistry
 from sentinel.log import get_logger
+from sentinel.metrics import RuntimeMetrics
 
 log = get_logger(__name__)
 
@@ -163,6 +164,7 @@ async def run_relay(
     *,
     stop: asyncio.Event,
     interval: float = POLL_INTERVAL_SECONDS,
+    metrics: RuntimeMetrics | None = None,
 ) -> None:
     """Run the relay until ``stop`` is set, polling every ``interval`` seconds.
     Each pass is its own transaction; a pass that errors is logged and the
@@ -176,8 +178,14 @@ async def run_relay(
                     text("SELECT set_config('app.tenant_id', :tid, true)"),
                     {"tid": str(tenant_id)},
                 )
-                await relay_once(session, registry)
+                stats = await relay_once(session, registry)
+            if metrics is not None:
+                metrics.event_deliveries.labels(outcome="delivered").inc(stats.delivered)
+                metrics.event_deliveries.labels(outcome="retried").inc(stats.retried)
+                metrics.event_deliveries.labels(outcome="dead_lettered").inc(stats.dead_lettered)
         except Exception:  # noqa: BLE001 — the loop must outlive a bad pass
+            if metrics is not None:
+                metrics.relay_pass_failures.inc()
             log.exception("event.relay.pass_failed")
         with contextlib.suppress(TimeoutError):
             await asyncio.wait_for(stop.wait(), timeout=interval)

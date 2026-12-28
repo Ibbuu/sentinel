@@ -9,15 +9,23 @@ human-approvable, reversible, and audited. **Trust is the product.**
 
 ## Status
 
-**Phase 1 core: built and proven live.** The full Supervisor → Planner →
-Kubernetes → Risk & Approval → Automation → Verification → RCA chain runs
+**Current action policy: recommendation-only.** The graph recommends
+remediation rather than executing direct Kubernetes writes. Older pending
+approvals remain subject to recovery and reconciliation, but their resumed
+actions are not executed by the new graph. The transition has local tests but
+has not been validated in a deployed environment; see
+[ADR 0026](docs/adr/0026-recommendation-only-remediation.md).
+
+**Phase 1 historical validation:** the full Supervisor → Planner →
+Kubernetes → Risk & Approval → Automation → Verification → RCA chain ran
 against real EKS via the Kubernetes MCP servers, with human-approval
 interrupt/resume and the event catalog in Postgres. During live fault testing
 the remediation was advanced well past the original walking skeleton
-(ADRs 0011–0013): the agent diagnoses and either applies the appropriate fix or
-recommends a human one, retries under a capped loop, verifies honestly, and is
-resilient to transient failures. Validated 6/6 on a live end-to-end acceptance
-run, then torn down to $0.
+(ADRs 0011–0013): the agent diagnosed and either applied a fix or
+recommended a human one, retried under a capped loop, and verified recovery.
+It passed 6/6 scenarios on a live end-to-end acceptance
+run, then torn down to $0. That run predates the current recommendation-only
+policy and HA changes and does not validate them.
 
 **Two Phase-1 acceptance items remain open** (see `docs/phase-1/design.md` §9):
 a live Alertmanager rule firing into the webhook, and a live Slack approval
@@ -108,6 +116,88 @@ restoring an older backup, which can reuse an epoch. Follow
 [ADR 0023](docs/adr/0023-remediation-write-gate.md) and
 [ADR 0024](docs/adr/0024-fenced-leadership-runtime.md) for migration,
 rollback and recovery precautions.
+The experimental externally orchestrated maintenance-upgrade policy is recorded
+in [ADR 0025](docs/adr/0025-automated-maintenance-upgrades.md) and its
+[runbook](docs/maintenance-upgrades.md). It has not been cluster-validated.
+
+### Runtime logging
+
+The API configures its structlog events as JSON on stdout at startup.
+`SENTINEL_LOG_LEVEL` accepts `TRACE`, `DEBUG`, `INFO` (the default), `WARNING`,
+`ERROR`, or `CRITICAL`; `TRACE` enables structlog's lowest level, `DEBUG`.
+Uvicorn and standard-library logs use their own formatting and are not
+guaranteed to be JSON. Logs can contain diagnostic details: restrict access
+and apply the deployment's retention policy. This is not yet a metrics,
+alerting, or production tracing solution.
+
+### Experimental per-pod metrics
+
+Metrics are disabled by default. To enable them, provision a Secret containing
+a randomly generated bearer token of at least 32 characters and set
+`secrets.metrics.name` and, if needed, `secrets.metrics.key` in the chart.
+Both leader and standby expose `GET /metrics` only to a bearer-token holder.
+Scrape each pod directly: the existing Service deliberately excludes the
+unready standby.
+
+**The endpoint itself is HTTP, not TLS.** A bearer token alone does not protect
+it in transit. Do not enable remote scraping unless the deployment separately
+provides authenticated encrypted transport (for example, a verified mTLS
+mesh), restricts pod traffic to authorized scrapers, and protects and rotates
+the Secret. The chart does not configure or verify those controls and does not
+install a PodMonitor or alert rules.
+
+Signals cover active-leader admission, background graph failures, detected
+leadership loss/session failures, relay transaction failures, and committed
+delivery outcomes. They have no incident, tenant, or resource labels; counters
+are process-local and reset on restart. They do not measure queue depth or
+historical totals, and are not an SLO, an audit trail, or proof of recovery.
+Production scraping, alert thresholds, tracing, and deployed validation remain
+open.
+
+### Runtime image (local build)
+
+From the repository root, build the runtime image with
+`docker build -t sentinel:local agents`. It runs as UID/GID 10001 and includes
+the Alembic migrations; do not put credentials in the image. An image is only
+a deployment prerequisite: the customer database role, secret provisioning,
+cluster routing and live failover validation remain outstanding.
+On networks with a private package-index CA, pass a trusted CA bundle only
+to the build step with
+`docker build --secret id=pip_ca_bundle,src=<ca-bundle.pem> -t sentinel:local agents`.
+The bundle must include the roots needed to verify the package index and its
+download hosts; it is not installed into the runtime image.
+
+### Helm deployment prototype
+
+The chart under `k8s/sentinel` is a **prototype, not a validated production
+procedure**. It renders a stopped workload by default, uses externally
+provisioned Secrets and a digest-pinned image, and routes only to ready
+leaders. Two replicas require two schedulable nodes. The external maintenance
+coordinator and recovery procedure are documented in
+[`docs/maintenance-upgrades.md`](docs/maintenance-upgrades.md); they remain
+unvalidated in a cluster. Do not use a normal Helm rolling upgrade or enable
+replicas as a substitute. Standard
+`helm --wait` deployment readiness is unsuitable: the standby is intentionally
+unready even when functioning normally.
+
+The chart currently supports only the migration-seeded default tenant. It does
+not provision Postgres, OIDC, MCP servers, cloud credentials, Secrets, ingress,
+or policies. Actual database role permissions, workload identity, image
+pulling, cluster routing, rollout and failover must be verified in an
+authorized deployment environment. A local Postgres test exercises takeover
+with separate non-superuser migration and application roles, but uses broad
+test-only grants, including schema creation; it is not a least-privilege
+deployment recipe. Its local rendering tests are
+`cd agents` then `pytest sentinel/tests/unit/test_helm_chart.py`; Helm must be
+on `PATH` or specified by `SENTINEL_HELM`. Tests skip when Helm is unavailable.
+
+The image includes a maintenance migration preflight that compares the
+Postgres server and database reached by separately supplied migration and
+runtime credentials, rejects runtime roles able to bypass RLS, and uses the
+verified migration connection for Alembic. The migration command by itself
+does not stop executors, lock out competing upgrades, verify a backup, or
+prove that infrastructure cannot redirect future connections. Use only as
+part of the documented, experimental coordinator workflow.
 
 ## The design record
 

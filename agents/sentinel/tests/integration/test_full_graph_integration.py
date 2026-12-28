@@ -1,12 +1,4 @@
-"""Integration tests for the full Phase 1 incident graph (chunk 4).
-
-Runs the whole chain against a real Postgres with an in-memory checkpointer:
-supervisor → planner → kubernetes → supervisor → risk →(interrupt)→
-{automation → verification → rca_sink | rca_sink}. Covers the happy path,
-the rejection path, a verification failure, and the interrupt-idempotency
-guarantee (the risk node re-executes on resume but must not duplicate the
-approval).
-"""
+"""Integration tests for legacy approvals resumed under the new safety policy."""
 
 import json
 from collections.abc import Callable, Sequence
@@ -158,6 +150,7 @@ async def test_happy_path_approve(
     make_chat_model: Callable[[Sequence[BaseMessage]], Any],
     make_k8s_client: Callable[[Sequence[BaseTool]], Any],
     fake_archiver: Any,
+    legacy_pending_approval_graph: None,
 ) -> None:
     incident_id, correlation_id = incident
     deps = _deps(
@@ -178,32 +171,20 @@ async def test_happy_path_approve(
     final = await graph.ainvoke(
         Command(resume={"decision": "approved", "decided_by": "alice"}), config
     )
-    assert final.get("verification_result") is not None
+    assert final.get("verification_result") is None
 
-    # Remediation executed, verification succeeded, incident closed.
-    remediation = (
+    assert (
         await db_session.execute(select(Remediation).where(Remediation.incident_id == incident_id))
-    ).scalar_one()
-    assert remediation.status == "succeeded"
-    verification = (
-        await db_session.execute(
-            select(Verification).where(Verification.incident_id == incident_id)
-        )
-    ).scalar_one()
-    assert verification.outcome == "succeeded"
+    ).scalars().all() == []
     incident_row = (
         await db_session.execute(select(Incident).where(Incident.id == incident_id))
     ).scalar_one()
-    assert incident_row.status == "closed"
+    assert incident_row.status == "escalated"
     assert len(fake_archiver.writes) == 1  # RCA archived to S3
 
     events = await _event_types(db_session, correlation_id)
     assert {
-        "HypothesisGenerated",
-        "ApprovalRequested",
         "ApprovalGranted",
-        "RemediationExecuted",
-        "VerificationSucceeded",
         "RCAGenerated",
         "IncidentClosed",
         "MemoryUpdated",
@@ -217,6 +198,7 @@ async def test_rejection_path_skips_automation(
     make_chat_model: Callable[[Sequence[BaseMessage]], Any],
     make_k8s_client: Callable[[Sequence[BaseTool]], Any],
     fake_archiver: Any,
+    legacy_pending_approval_graph: None,
 ) -> None:
     incident_id, correlation_id = incident
     deps = _deps(
@@ -253,6 +235,7 @@ async def test_uncertain_write_escalates_without_verification_or_another_attempt
     make_chat_model: Callable[[Sequence[BaseMessage]], Any],
     make_k8s_client: Callable[[Sequence[BaseTool]], Any],
     fake_archiver: Any,
+    legacy_pending_approval_graph: None,
 ) -> None:
     incident_id, correlation_id = incident
 
@@ -283,7 +266,7 @@ async def test_uncertain_write_escalates_without_verification_or_another_attempt
         .scalars()
         .all()
     )
-    assert len(remediations) == 1 and remediations[0].status == "unknown"
+    assert remediations == []
     count = (
         await db_session.execute(
             select(func.count())
@@ -292,7 +275,7 @@ async def test_uncertain_write_escalates_without_verification_or_another_attempt
         )
     ).scalar_one()
     assert count == 0
-    assert "Remediation outcome unknown" in fake_archiver.writes[0][1].decode()
+    assert "Remediation disabled" in fake_archiver.writes[0][1].decode()
 
 
 async def test_unrecovered_remediation_escalates(
@@ -303,6 +286,7 @@ async def test_unrecovered_remediation_escalates(
     make_k8s_client: Callable[[Sequence[BaseTool]], Any],
     fake_archiver: Any,
     monkeypatch: pytest.MonkeyPatch,
+    legacy_pending_approval_graph: None,
 ) -> None:
     # The pod never returns to Running → verification fails. With the attempt cap
     # set to 1 (so the retry loop does not re-invoke the fixed fake model), the
@@ -323,12 +307,16 @@ async def test_unrecovered_remediation_escalates(
     await graph.ainvoke(_initial(incident_id, correlation_id), config)
     await graph.ainvoke(Command(resume={"decision": "approved", "decided_by": "alice"}), config)
 
-    verification = (
-        await db_session.execute(
-            select(Verification).where(Verification.incident_id == incident_id)
+    verifications = (
+        (
+            await db_session.execute(
+                select(Verification).where(Verification.incident_id == incident_id)
+            )
         )
-    ).scalar_one()
-    assert verification.outcome == "failed"
+        .scalars()
+        .all()
+    )
+    assert verifications == []
     incident_row = (
         await db_session.execute(select(Incident).where(Incident.id == incident_id))
     ).scalar_one()
@@ -342,6 +330,7 @@ async def test_risk_node_is_idempotent_across_resume(
     make_chat_model: Callable[[Sequence[BaseMessage]], Any],
     make_k8s_client: Callable[[Sequence[BaseTool]], Any],
     fake_archiver: Any,
+    legacy_pending_approval_graph: None,
 ) -> None:
     incident_id, correlation_id = incident
     deps = _deps(
@@ -369,7 +358,7 @@ async def test_risk_node_is_idempotent_across_resume(
             .where(EventRow.event_type == "ApprovalRequested")
         )
     ).scalar_one()
-    assert approval_requested == 1
+    assert approval_requested == 0
 
 
 async def test_runs_with_async_postgres_saver(
@@ -380,6 +369,7 @@ async def test_runs_with_async_postgres_saver(
     make_chat_model: Callable[[Sequence[BaseMessage]], Any],
     make_k8s_client: Callable[[Sequence[BaseTool]], Any],
     fake_archiver: Any,
+    legacy_pending_approval_graph: None,
 ) -> None:
     """The production checkpointer: pause/resume persists via AsyncPostgresSaver
     (psycopg v3 on a raw postgresql:// conn string), not just in memory."""
@@ -400,4 +390,4 @@ async def test_runs_with_async_postgres_saver(
     incident_row = (
         await db_session.execute(select(Incident).where(Incident.id == incident_id))
     ).scalar_one()
-    assert incident_row.status == "closed"
+    assert incident_row.status == "escalated"

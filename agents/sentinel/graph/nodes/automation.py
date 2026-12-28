@@ -1,14 +1,8 @@
-"""Automation node (design §4.5).
+"""Recommendation-only graph node and retained legacy write implementation.
 
-Executes the single remediation the operator approved, using the
-**write-scoped** MCP client (``WriteNodeDeps``). It is deterministic — the
-action was already decided by the risk node — so it just looks up the write
-tool named by ``proposed_action.action_type`` and invokes it with
-``action_input``. A guarded remediation intent is committed before the call
-(ADR 0021); an ambiguous response is escalated without replay.
-Reached only when the graph resumed with
-``approved`` (the risk→automation edge); rejection routes straight to the
-RCA sink.
+The production graph uses only ``recommendation_only_automation``. The former
+write implementation remains for recovery-related tests and future safety
+work; wiring it back into the graph requires a new reviewed decision.
 """
 
 import json
@@ -19,6 +13,22 @@ from sentinel.events.catalog import EventType, build_event
 from sentinel.events.outbox import emit
 from sentinel.graph.deps import WriteNodeDeps
 from sentinel.graph.state import IncidentState, RemediationResult
+
+
+async def recommendation_only_automation(
+    state: IncidentState, deps: WriteNodeDeps
+) -> dict[str, Any]:
+    """Block execution when an older checkpoint reaches the automation node."""
+    recommendation = state.get("recommendation") or "Seek operator review."
+    return {
+        "remediation_policy_blocked": True,
+        "verification_result": None,
+        "recommendation": (
+            f"{recommendation}\n\n"
+            "The approved action was not executed by this run: direct remediation is disabled. "
+            "A previous executor may already have sent a request; reconcile its outcome."
+        ),
+    }
 
 
 async def automation(state: IncidentState, deps: WriteNodeDeps) -> dict[str, Any]:

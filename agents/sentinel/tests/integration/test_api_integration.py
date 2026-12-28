@@ -170,28 +170,12 @@ async def test_full_incident_lifecycle_over_http(
         assert len(ingested) == 1 and ingested[0]["deduped"] is False
         incident_id = ingested[0]["incident_id"]
 
-        # Run proceeds to the approval interrupt.
+        # New incidents finish with a recommendation and no write approval.
         await runtime.wait_idle()
-
-        pending = (await client.get("/v1/approvals")).json()
-        assert len(pending) == 1
-        approval = pending[0]
-        assert approval["incident_id"] == incident_id
-        assert approval["decision"] is None
-
-        # Approve → 202, the run resumes and completes.
-        decide = await client.post(
-            f"/v1/approvals/{approval['id']}/decide", json={"decision": "approved"}
-        )
-        assert decide.status_code == 202
-        await runtime.wait_idle()
-
         detail = (await client.get(f"/v1/incidents/{incident_id}")).json()
-        assert detail["incident"]["status"] == "closed"
-        assert detail["remediations"][0]["status"] == "succeeded"
-        assert detail["verifications"][0]["outcome"] == "succeeded"
-
-        # The decided approval is no longer pending.
+        assert detail["incident"]["status"] == "escalated"
+        assert detail["remediations"] == []
+        assert detail["verifications"] == []
         assert (await client.get("/v1/approvals")).json() == []
 
 
@@ -224,6 +208,7 @@ async def test_concurrent_api_decisions_cannot_both_resume(
     make_chat_model: Callable[[Sequence[BaseMessage]], Any],
     make_k8s_client: Callable[[Sequence[BaseTool]], Any],
     fake_archiver: Any,
+    legacy_pending_approval_graph: None,
 ) -> None:
     model = make_chat_model(_model_responses())
     async with _app_client(session_factory, model, make_k8s_client, fake_archiver) as (
@@ -243,7 +228,8 @@ async def test_concurrent_api_decisions_cannot_both_resume(
         assert sorted(response.status_code for response in responses) == [202, 409]
         await runtime.wait_idle()
         detail = (await client.get(f"/v1/incidents/{incident_id}")).json()
-        assert len(detail["remediations"]) == 1
+        assert detail["remediations"] == []
+        assert detail["incident"]["status"] == "escalated"
 
 
 async def test_resume_review_requires_admin_and_records_confirmation(
@@ -251,6 +237,7 @@ async def test_resume_review_requires_admin_and_records_confirmation(
     make_chat_model: Callable[[Sequence[BaseMessage]], Any],
     make_k8s_client: Callable[[Sequence[BaseTool]], Any],
     fake_archiver: Any,
+    legacy_pending_approval_graph: None,
 ) -> None:
     model = make_chat_model(_model_responses())
     async with _app_client(session_factory, model, make_k8s_client, fake_archiver) as (

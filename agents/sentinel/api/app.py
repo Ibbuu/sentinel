@@ -9,6 +9,7 @@ startup resume-scan (inside the factory) has completed.
 
 from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import AbstractAsyncContextManager, asynccontextmanager
+from secrets import compare_digest
 
 from fastapi import Depends, FastAPI, Request
 from fastapi.responses import JSONResponse, Response
@@ -18,6 +19,7 @@ from sentinel.api.dependencies import alert_webhook_auth, require_viewer
 from sentinel.api.routes import alerts, approvals, health, identity, incidents, write_gate
 from sentinel.api.runtime import IncidentRuntime, build_runtime
 from sentinel.config import Settings, get_settings
+from sentinel.metrics import METRICS_CONTENT_TYPE
 
 RuntimeFactory = Callable[[Settings], AbstractAsyncContextManager[IncidentRuntime]]
 
@@ -39,6 +41,23 @@ def create_app(
                 app.state.ready = False
 
     app = FastAPI(title="Project Sentinel", version="1.0.0", lifespan=lifespan)
+
+    @app.get("/metrics", include_in_schema=False)
+    async def metrics(request: Request) -> Response:
+        token = resolved.metrics_bearer_token
+        if token is None:
+            return Response(status_code=404)
+        supplied = request.headers.get("authorization", "")
+        expected = f"Bearer {token.get_secret_value()}"
+        if not compare_digest(supplied.encode("utf-8"), expected.encode("utf-8")):
+            return Response(status_code=401, headers={"WWW-Authenticate": "Bearer"})
+        runtime = getattr(request.app.state, "runtime", None)
+        if runtime is None:
+            return Response(status_code=503)
+        return Response(
+            content=runtime.metrics.render(serving=runtime.serving),
+            headers={"Content-Type": METRICS_CONTENT_TYPE, "Cache-Control": "no-store"},
+        )
 
     @app.middleware("http")
     async def require_active(

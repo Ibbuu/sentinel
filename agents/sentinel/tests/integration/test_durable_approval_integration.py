@@ -204,6 +204,7 @@ async def test_admin_review_resumes_real_postgres_checkpoint_after_restart(
     make_k8s_client: Callable[[Sequence[BaseTool]], Any],
     fake_archiver: Any,
     monkeypatch: pytest.MonkeyPatch,
+    legacy_pending_approval_graph: None,
 ) -> None:
     incident_id, correlation_id = incident
     deps = _deps(
@@ -253,4 +254,6 @@ async def test_admin_review_resumes_real_postgres_checkpoint_after_restart(
             assert approval is not None and approval.decision == "approved"
             assert approval.resume_confirmed_by == "admin"
             remediations = await repo.list_remediations(incident_id)
-            assert len(remediations) == 1 and remediations[0].status == "succeeded"
+            assert remediations == []
+            incident_row = await repo.get_incident(incident_id)
+            assert incident_row is not None and incident_row.status == "escalated"

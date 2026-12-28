@@ -25,6 +25,7 @@ async def supervise_session(
     deactivate: Callable[[], None],
     *,
     retry_interval: float = 2,
+    on_loss: Callable[[], None] | None = None,
 ) -> None:
     """Wait for leadership and stop the executor immediately on loss.
 
@@ -41,6 +42,7 @@ async def supervise_session(
 
         worker = asyncio.ensure_future(activate())
         monitor = asyncio.create_task(leadership.wait_for_loss(stop))
+        lost_detected = False
         try:
             done, _ = await asyncio.wait({worker, monitor}, return_when=asyncio.FIRST_COMPLETED)
             if monitor in done:
@@ -48,6 +50,7 @@ async def supervise_session(
                 lost = monitor.result()
                 if lost:
                     log.error("leadership.lost")
+                    lost_detected = True
                 elif not stop.is_set():
                     raise RuntimeError("leadership monitor stopped unexpectedly")
             elif worker in done:
@@ -58,6 +61,8 @@ async def supervise_session(
             deactivate()
             worker.cancel()
             monitor.cancel()
+            if lost_detected and on_loss is not None:
+                on_loss()
             await asyncio.gather(worker, monitor, return_exceptions=True)
         # A session lock cannot be reacquired safely on this session after
         # loss or shutdown; its owner must close the connection.

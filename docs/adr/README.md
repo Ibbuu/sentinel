@@ -31,3 +31,5 @@ new one instead.
 | [0022](0022-postgres-leadership.md) | Postgres advisory-lock leadership | Accepted (runtime integration in ADR 0024) |
 | [0023](0023-remediation-write-gate.md) | Durable remediation write gate | Accepted (takeover integration in ADR 0024) |
 | [0024](0024-fenced-leadership-runtime.md) | Fenced leader runtime and conservative acquisition | Accepted (deployed validation pending) |
+| [0025](0025-automated-maintenance-upgrades.md) | Externally orchestrated maintenance upgrades | Accepted (prototype implemented; deployed validation pending) |
+| [0026](0026-recommendation-only-remediation.md) | Recommendation-only remediation pending safety guarantees | Accepted (local implementation; deployed validation pending) |

@@ -15,7 +15,19 @@ import structlog
 def configure_logging(level: str = "INFO", *, json_output: bool = True) -> None:
     """Configure structlog once at startup."""
 
-    logging.basicConfig(format="%(message)s", stream=sys.stdout, level=level.upper())
+    level_name = level.upper()
+    levels = {
+        "TRACE": logging.DEBUG,
+        "DEBUG": logging.DEBUG,
+        "INFO": logging.INFO,
+        "WARNING": logging.WARNING,
+        "ERROR": logging.ERROR,
+        "CRITICAL": logging.CRITICAL,
+    }
+    if level_name not in levels:
+        raise ValueError(f"invalid logging level: {level!r}")
+    log_level = levels[level_name]
+    logging.basicConfig(format="%(message)s", stream=sys.stdout, level=log_level)
     renderer: structlog.types.Processor = (
         structlog.processors.JSONRenderer() if json_output else structlog.dev.ConsoleRenderer()
     )
@@ -27,6 +39,7 @@ def configure_logging(level: str = "INFO", *, json_output: bool = True) -> None:
             structlog.processors.format_exc_info,
             renderer,
         ],
+        wrapper_class=structlog.make_filtering_bound_logger(log_level),
         cache_logger_on_first_use=True,
     )
 
