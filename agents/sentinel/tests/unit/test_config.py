@@ -112,6 +112,100 @@ def test_llm_budget_requires_explicit_limits_and_prices() -> None:
     assert settings.llm_monthly_token_limit == 100000
 
 
+def test_llm_rate_limit_requires_all_explicit_values() -> None:
+    base = {"database_url": "postgresql+psycopg://localhost/db", "s3_bucket": "test"}
+    with pytest.raises(ValueError, match="LLM rate limit"):
+        Settings(**base, llm_rate_limit_enabled=True)
+    with pytest.raises(ValueError, match="LLM rate limit"):
+        Settings(**base, llm_requests_per_minute=1)
+    settings = Settings(
+        **base,
+        llm_rate_limit_enabled=True,
+        llm_requests_per_minute=10,
+        llm_max_concurrent=2,
+        llm_rate_wait_seconds=5,
+    )
+    assert settings.llm_max_concurrent == 2
+
+
+def test_per_node_models_require_matching_prices_when_budgeting() -> None:
+    params = {
+        "database_url": "postgresql+psycopg://localhost/db",
+        "s3_bucket": "test",
+        "llm_budget_enabled": True,
+        "llm_monthly_token_limit": 100,
+        "llm_monthly_usd_limit": "10",
+        "llm_warning_fraction": "0.8",
+        "llm_input_price": "1",
+        "llm_output_price": "2",
+        "llm_node_models": {"planner": "alternative"},
+    }
+    with pytest.raises(ValueError, match="prices"):
+        Settings(**params)
+    settings = Settings(
+        **params,
+        llm_model_prices={"alternative": {"input_per_million": "3", "output_per_million": "4"}},
+    )
+    assert settings.llm_node_models["planner"] == "alternative"
+    assert settings.llm_model_prices["alternative"].input_per_million == 3
+
+
+def test_per_node_model_names_and_nodes_are_validated() -> None:
+    params = {"database_url": "postgresql+psycopg://localhost/db", "s3_bucket": "test"}
+    with pytest.raises(ValueError):
+        Settings(**params, llm_node_models={"unknown": "model"})
+    with pytest.raises(ValueError):
+        Settings(**params, llm_node_models={"planner": "  "})
+    with pytest.raises(ValueError):
+        Settings(
+            **params,
+            llm_model_prices={"other": {"input_per_million": "-1", "output_per_million": "4"}},
+        )
+    with pytest.raises(ValueError):
+        Settings(
+            **params,
+            llm_model_prices={
+                "other": {"input_per_million": "0.0000000000001", "output_per_million": "4"}
+            },
+        )
+
+
+def test_per_node_model_settings_are_loaded_from_json_environment(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("SENTINEL_LLM_NODE_MODELS", '{"planner":"other"}')
+    monkeypatch.setenv(
+        "SENTINEL_LLM_MODEL_PRICES",
+        '{"other":{"input_per_million":"3","output_per_million":"4"}}',
+    )
+    settings = Settings(database_url="postgresql+psycopg://localhost/db", s3_bucket="test")
+    assert settings.llm_node_models == {"planner": "other"}
+    assert settings.llm_model_prices["other"].output_per_million == 4
+
+
+@pytest.mark.parametrize(
+    "values",
+    [
+        {"llm_requests_per_minute": 0},
+        {"llm_max_concurrent": 0},
+        {"llm_rate_wait_seconds": float("inf")},
+        {"llm_rate_wait_seconds": 901},
+    ],
+)
+def test_invalid_llm_rate_limit_values_are_rejected(values: dict) -> None:
+    params = {
+        "database_url": "postgresql+psycopg://localhost/db",
+        "s3_bucket": "test",
+        "llm_rate_limit_enabled": True,
+        "llm_requests_per_minute": 10,
+        "llm_max_concurrent": 2,
+        "llm_rate_wait_seconds": 5,
+    }
+    params.update(values)
+    with pytest.raises(ValueError):
+        Settings(**params)
+
+
 @pytest.mark.parametrize(
     "overrides",
     [

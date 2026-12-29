@@ -429,7 +429,8 @@ async def build_runtime(settings: Settings) -> AsyncIterator[IncidentRuntime]:
     from sentinel.ha.leadership import PostgresLeadership
     from sentinel.ha.supervisor import supervise_session
     from sentinel.llm import build_chat_model
-    from sentinel.llm_budget import configured_prices, run_budget_monitor
+    from sentinel.llm_budget import configured_model_prices, configured_prices, run_budget_monitor
+    from sentinel.llm_rate_limit import LLMRateLimiter
     from sentinel.mcp.kubernetes import KubernetesMCPClient
 
     engine = create_engine(settings.database_url)
@@ -470,6 +471,10 @@ async def build_runtime(settings: Settings) -> AsyncIterator[IncidentRuntime]:
             # build_chat_model constructs it and passes the key from settings
             # explicitly (pydantic loads .env into Settings, not os.environ).
             chat_model=build_chat_model(settings),
+            node_models={
+                node: build_chat_model(settings, model_name=model)
+                for node, model in settings.llm_node_models.items()
+            },
             k8s_readonly=KubernetesMCPClient(
                 settings.k8s_mcp_readonly_url, name="k8s-mcp-readonly"
             ),
@@ -510,6 +515,20 @@ async def build_runtime(settings: Settings) -> AsyncIterator[IncidentRuntime]:
                                 token = await leadership.advance_epoch()
                                 fenced_factory = create_fenced_session_factory(engine, token)
                                 await pause_for_acquisition(fenced_factory, token, registry)
+                                if settings.llm_rate_limit_enabled:
+                                    requests = settings.llm_requests_per_minute
+                                    concurrent = settings.llm_max_concurrent
+                                    wait = settings.llm_rate_wait_seconds
+                                    if requests is None or concurrent is None or wait is None:
+                                        raise RuntimeError("LLM rate limit settings are incomplete")
+                                    deps.llm_rate_limiter = LLMRateLimiter(
+                                        factory=fenced_factory,
+                                        token=token,
+                                        max_per_minute=requests,
+                                        max_concurrent=concurrent,
+                                        wait_seconds=wait,
+                                        metrics=runtime.metrics,
+                                    )
                                 if settings.llm_budget_enabled:
                                     try:
                                         async with asyncio.timeout(5):
@@ -536,6 +555,7 @@ async def build_runtime(settings: Settings) -> AsyncIterator[IncidentRuntime]:
                                             else settings.anthropic_model
                                         ),
                                         prices=configured_prices(settings),
+                                        prices_by_model=configured_model_prices(settings),
                                         metrics=runtime.metrics,
                                     )
                                     runtime.metrics.llm_budget_updated.set(0)

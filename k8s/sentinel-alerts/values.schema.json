@@ -24,6 +24,15 @@
       },
       "required": ["enabled", "snapshotMaxAge", "accountingFailures"]
     },
+    "llmRateLimit": {
+      "type": "object",
+      "properties": {
+        "enabled": {"type": "boolean"},
+        "stateFailures": {"type": "integer", "minimum": 1},
+        "timeouts": {"type": "integer", "minimum": 1}
+      },
+      "required": ["enabled", "stateFailures", "timeouts"]
+    },
     "slo": {
       "type": "object",
       "properties": {

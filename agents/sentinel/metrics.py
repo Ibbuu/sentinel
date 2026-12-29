@@ -57,6 +57,16 @@ class RuntimeMetrics:
             "Best-effort model accounting operations that failed or timed out.",
             registry=self.registry,
         )
+        self.llm_rate_state_failures = Counter(
+            "sentinel_llm_rate_state_failures",
+            "Shared LLM rate-limit state operations that failed or expired.",
+            registry=self.registry,
+        )
+        self.llm_rate_timeouts = Counter(
+            "sentinel_llm_rate_timeouts",
+            "Model calls rejected after waiting for a shared permit.",
+            registry=self.registry,
+        )
         self.llm_budget_enabled = Gauge(
             "sentinel_llm_budget_enabled",
             "Whether monthly budget monitoring is enabled on this leader.",

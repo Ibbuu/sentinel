@@ -15,10 +15,45 @@ from typing import Literal
 from urllib.parse import urlsplit
 from uuid import UUID
 
-from pydantic import AliasChoices, Field, SecretStr, field_validator, model_validator
+from pydantic import (
+    AliasChoices,
+    BaseModel,
+    ConfigDict,
+    Field,
+    SecretStr,
+    field_validator,
+    model_validator,
+)
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 from sentinel.tenancy import DEFAULT_TENANT_ID
+
+
+class LLMModelPrice(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    input_per_million: Decimal = Field(ge=0, le=10**9, allow_inf_nan=False)
+    output_per_million: Decimal = Field(ge=0, le=10**9, allow_inf_nan=False)
+    cache_read_per_million: Decimal | None = Field(
+        default=None, ge=0, le=10**9, allow_inf_nan=False
+    )
+    cache_creation_per_million: Decimal | None = Field(
+        default=None, ge=0, le=10**9, allow_inf_nan=False
+    )
+
+    @model_validator(mode="after")
+    def validate_precision(self) -> "LLMModelPrice":
+        for value in (
+            self.input_per_million,
+            self.output_per_million,
+            self.cache_read_per_million,
+            self.cache_creation_per_million,
+        ):
+            if value is not None:
+                exponent = value.as_tuple().exponent
+                if isinstance(exponent, int) and exponent < -12:
+                    raise ValueError("LLM model prices allow at most 12 decimal places")
+        return self
 
 
 class Settings(BaseSettings):
@@ -105,6 +140,38 @@ class Settings(BaseSettings):
         validation_alias=AliasChoices("OPENAI_API_KEY", "SENTINEL_OPENAI_API_KEY"),
     )
     openai_model: str = "gpt-4o"
+    llm_node_models: dict[Literal["planner", "kubernetes", "risk", "rca"], str] = Field(
+        default_factory=dict
+    )
+    llm_model_prices: dict[str, LLMModelPrice] = Field(default_factory=dict)
+    llm_provider_prompt_caching: bool = False
+
+    @field_validator("llm_node_models")
+    @classmethod
+    def validate_node_model_names(
+        cls, models: dict[Literal["planner", "kubernetes", "risk", "rca"], str]
+    ) -> dict[Literal["planner", "kubernetes", "risk", "rca"], str]:
+        if any(not value or value != value.strip() for value in models.values()):
+            raise ValueError("model names must be nonempty without surrounding whitespace")
+        return models
+
+    llm_rate_limit_enabled: bool = False
+    llm_requests_per_minute: int | None = Field(default=None, gt=0, le=1_000_000)
+    llm_max_concurrent: int | None = Field(default=None, gt=0, le=10_000)
+    llm_rate_wait_seconds: float | None = Field(default=None, gt=0, le=900, allow_inf_nan=False)
+
+    @model_validator(mode="after")
+    def validate_llm_rate_limit(self) -> "Settings":
+        values = (
+            self.llm_requests_per_minute,
+            self.llm_max_concurrent,
+            self.llm_rate_wait_seconds,
+        )
+        if self.llm_rate_limit_enabled and any(value is None for value in values):
+            raise ValueError("LLM rate limit requires all limits and a maximum wait")
+        if not self.llm_rate_limit_enabled and any(value is not None for value in values):
+            raise ValueError("LLM rate limit values require llm_rate_limit_enabled")
+        return self
 
     # Opt-in, warn-only estimates. Prices are USD per million tokens.
     llm_budget_enabled: bool = False
@@ -136,6 +203,17 @@ class Settings(BaseSettings):
             value is not None for value in (*required, *optional)
         ):
             raise ValueError("LLM budget values require llm_budget_enabled")
+        if self.llm_budget_enabled:
+            default_model = (
+                self.openai_model if self.llm_provider == "openai" else self.anthropic_model
+            )
+            if default_model in self.llm_model_prices:
+                raise ValueError("use the default LLM price fields for the default model")
+            missing = (
+                set(self.llm_node_models.values()) - {default_model} - self.llm_model_prices.keys()
+            )
+            if missing:
+                raise ValueError("LLM budget requires prices for every selected model")
         for value in (self.llm_input_price, self.llm_output_price, *optional):
             if value is not None:
                 exponent = value.as_tuple().exponent

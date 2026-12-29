@@ -12,8 +12,8 @@ tests pass fakes (a fake chat model, a fake MCP client).
 
 from __future__ import annotations
 
-from dataclasses import dataclass
-from typing import TYPE_CHECKING
+from dataclasses import dataclass, field
+from typing import TYPE_CHECKING, Literal
 from uuid import UUID
 
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
@@ -24,6 +24,7 @@ if TYPE_CHECKING:
     from langchain_core.language_models import BaseChatModel
 
     from sentinel.events.retention import Archiver
+    from sentinel.llm_rate_limit import LLMRateLimiter
     from sentinel.mcp.kubernetes import KubernetesMCPClient
 
 
@@ -44,6 +45,13 @@ class ReadOnlyNodeDeps:
     chat_model: BaseChatModel
     k8s_readonly: KubernetesMCPClient
     archiver: Archiver | None = None
+    llm_rate_limiter: LLMRateLimiter | None = None
+    node_models: dict[Literal["planner", "kubernetes", "risk", "rca"], BaseChatModel] = field(
+        default_factory=dict
+    )
+
+    def model_for(self, node: Literal["planner", "kubernetes", "risk", "rca"]) -> BaseChatModel:
+        return self.node_models.get(node, self.chat_model)
 
 
 @dataclass(kw_only=True)

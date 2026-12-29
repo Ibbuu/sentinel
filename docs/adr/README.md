@@ -36,3 +36,5 @@ new one instead.
 | [0027](0027-metadata-only-tracing.md) | Customer-managed, metadata-only LangSmith tracing | Accepted (local implementation; deployed validation pending) |
 | [0028](0028-initial-self-observability-slos.md) | Initial self-observability SLO indicators | Accepted (local implementation; deployed validation pending) |
 | [0029](0029-estimated-llm-budget.md) | Warn-only estimated LLM budget | Accepted (local implementation; deployed validation pending) |
+| [0030](0030-llm-admission.md) | Shared LLM admission limits | Accepted (local implementation; deployed validation pending) |
+| [0031](0031-llm-models-and-prompt-caching.md) | Per-node models and provider-managed prompt caching | Accepted (local implementation; provider validation pending) |

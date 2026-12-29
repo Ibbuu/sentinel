@@ -235,11 +235,45 @@ prove that authentication, alert ingestion, or incident handling succeeds.
 warn-only accounting. Set `config.llmBudget.enabled: true`, then set the
 string values `monthlyTokenLimit`, `monthlyUsdLimit`, `warningFraction`,
 `inputPrice`, and `outputPrice`. Prices are USD per million tokens for the
-selected model; cache pricing can be supplied separately using `cacheReadPrice`
+default model; cache pricing can be supplied separately using `cacheReadPrice`
 and `cacheCreationPrice`. Set `config.llmProvider` and the corresponding
 `config.anthropicModel` or `config.openaiModel` to the model being used.
 `warningFraction` is greater than 0 and at most 1; warnings begin at the
 configured fraction of either monthly limit. Calls are **never blocked**.
+
+Optional `config.llmNodeModels` entries select models for `planner`,
+`kubernetes`, `risk`, and `rca` within the configured provider; unspecified
+nodes use the default model. With budgeting enabled, each distinct non-default
+model needs its own prices in `config.llmModelPrices`. For example:
+
+```yaml
+config:
+  llmNodeModels:
+    planner: example-model
+  llmModelPrices:
+    example-model:
+      input_per_million: "3"
+      output_per_million: "12"
+      cache_read_per_million: "0.3"
+      cache_creation_per_million: "3.75"
+```
+
+Prices are operator-supplied USD per million tokens, not automatically
+discovered; update them when provider prices change. Use `llmBudget` prices
+for the default model, not a duplicate entry in `llmModelPrices`. Cache prices
+are optional, but calls with unpriced cache usage remain unpriced. The
+corresponding environment settings `SENTINEL_LLM_NODE_MODELS` and
+`SENTINEL_LLM_MODEL_PRICES` accept JSON objects. See
+[ADR 0031](docs/adr/0031-llm-models-and-prompt-caching.md).
+
+`config.llmProviderPromptCaching: true` requests Anthropic's provider-managed
+ephemeral prompt cache (normally five minutes); it does not cache final answers
+in Sentinel. OpenAI may automatically cache eligible prefixes regardless of
+this setting. Caching support, minimum prefix length, hits, retention and
+billing depend on the provider and model. Eligible prefixes can contain tools,
+instructions, and incident messages: provider retention and use are governed by
+the customer's provider agreement. Review that agreement and provider
+configuration before use; this setting does not guarantee caching is disabled.
 
 The authenticated viewer route `GET /v1/llm-usage` returns observed usage for
 the current UTC month, counts of pending, unknown, and unpriced calls, estimated
@@ -249,6 +283,8 @@ at its start. Usage may be absent or unpriced if provider metadata is missing,
 inconsistent, unsupported, or lacks a configured cache price. A newly elected
 leader marks older pending calls unknown. The ledger contains metadata, not
 prompts or model responses, and has no automatic retention policy.
+Missing, conflicting, or unconfigured invocation model metadata is unpriced;
+the default model's price is never substituted for another model.
 
 Metrics are refreshed approximately every 15 seconds on the active leader.
 Set `llmBudget.enabled: true` in the **separate alert chart** to enable budget
@@ -268,9 +304,30 @@ missing/stale snapshots do not establish budget health. The chart and API do
 not configure provider budgets, enforce spend, or validate live alert delivery.
 Real-provider and deployed-environment tests remain outstanding.
 
-The database also contains preliminary tenant-isolated shared permit storage
-for future rate limiting. It is not connected to model calls: no request or
-concurrency limit is currently enforced, and no rate-limit alert is active.
+#### Experimental LLM rate admission
+
+[ADR 0030](docs/adr/0030-llm-admission.md) describes the separate, opt-in rate
+limiter. Set `config.llmRateLimit.enabled: true`, then set positive
+`requestsPerMinute`, `maxConcurrent`, and `waitSeconds` values. Admission
+counts model-call starts in a rolling 60-second window and limits concurrent
+calls across the deployment. If saturated, an invocation waits up to the
+configured limit and then fails explicitly; existing node error handling
+applies. The RCA sink continues to use its documented fallback on failure.
+
+Permits are tenant-isolated, epoch-fenced, and renewed while a call is active.
+They expire after 60 seconds without renewal, including after process death.
+Database unavailability or an admission-state timeout **fails open**, increments
+a failure counter, and logs without exposing incident contents. A confirmed
+stale leader does not fail open. Set `llmRateLimit.enabled: true` in the
+separate alert chart to alert on state failures and admission timeouts; choose
+`llmRateLimit.stateFailures` and `llmRateLimit.timeouts` for its existing
+window and pending duration.
+
+These are best-effort limits: a failed state operation, failed lease renewal,
+SDK-internal retries, or provider requests already in flight during failover
+can exceed them. Counters can be lost across restarts or scrape gaps. They are
+not provider-side quotas or guarantees and require independent monitoring.
+Deployed failover and real-provider validation remain outstanding.
 
 ### Experimental metadata-only tracing
 

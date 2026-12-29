@@ -1,0 +1,28 @@
+{{- if .Values.llmRateLimit.enabled }}
+apiVersion: monitoring.coreos.com/v1
+kind: PrometheusRule
+metadata:
+  name: {{ printf "%s-sentinel-llm-rate" (.Release.Name | trunc 42 | trimSuffix "-") }}
+  labels:
+    {{- toYaml .Values.ruleLabels | nindent 4 }}
+spec:
+  groups:
+    - name: {{ .Release.Name }}.sentinel.llm-rate
+      rules:
+        - alert: SentinelLLMRateStateFailures
+          expr: |
+            sum(increase(sentinel_llm_rate_state_failures_total{job={{ .Values.job | quote }},namespace={{ .Values.targetNamespace | quote }}}[{{ .Values.window }}])) >= {{ .Values.llmRateLimit.stateFailures }}
+          for: {{ .Values.pending | quote }}
+          labels:
+            {{- include "sentinel-alerts.labels" . | nindent 12 }}
+          annotations:
+            summary: "Sentinel LLM rate-limit state failed or a permit expired"
+        - alert: SentinelLLMRateTimeouts
+          expr: |
+            sum(increase(sentinel_llm_rate_timeouts_total{job={{ .Values.job | quote }},namespace={{ .Values.targetNamespace | quote }}}[{{ .Values.window }}])) >= {{ .Values.llmRateLimit.timeouts }}
+          for: {{ .Values.pending | quote }}
+          labels:
+            {{- include "sentinel-alerts.labels" . | nindent 12 }}
+          annotations:
+            summary: "Sentinel model calls timed out waiting for rate admission"
+{{- end }}

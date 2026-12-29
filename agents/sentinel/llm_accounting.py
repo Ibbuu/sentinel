@@ -32,13 +32,15 @@ class LLMUsageRecorder(AsyncCallbackHandler):
         model: str,
         prices: ModelPrices | None,
         metrics: RuntimeMetrics,
+        prices_by_model: dict[str, ModelPrices] | None = None,
     ) -> None:
         self._session_factory = session_factory
         self._epoch = epoch
         self._token = LeadershipToken(tenant_id=tenant_id, epoch=epoch)
         self._provider = provider
-        self._model = model
-        self._prices = prices
+        self._prices_by_model = dict(prices_by_model or {})
+        if model not in self._prices_by_model and prices is not None:
+            self._prices_by_model[model] = prices
         self._metrics = metrics
 
     async def _attempt(self, operation: str, work: Awaitable[None]) -> None:
@@ -51,14 +53,26 @@ class LLMUsageRecorder(AsyncCallbackHandler):
     async def on_chat_model_start(
         self, serialized: dict[str, Any], messages: list[list[Any]], *, run_id: UUID, **kwargs: Any
     ) -> None:
+        params = kwargs.get("invocation_params")
+        model = None
+        if isinstance(params, dict):
+            names = [
+                params.get(key) for key in ("model", "model_name") if params.get(key) is not None
+            ]
+            if names and all(isinstance(name, str) and name == names[0] and name for name in names):
+                model = names[0]
+        prices = self._prices_by_model.get(model) if model is not None else None
+        if model is None or prices is None:
+            log.warning("llm.accounting_unpriced_model", reason="unknown_or_unconfigured")
+
         async def start() -> None:
             async with fenced_tenant_scoped(self._session_factory, self._token) as (_, repo):
                 await repo.start_llm_usage(
                     run_id=run_id,
                     epoch=self._epoch,
                     provider=self._provider,
-                    model=self._model,
-                    prices=self._prices,
+                    model=model or "unknown",
+                    prices=prices,
                 )
 
         await self._attempt("start", start())

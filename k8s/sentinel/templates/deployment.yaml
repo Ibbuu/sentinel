@@ -28,6 +28,27 @@
 {{- else if or $budget.monthlyTokenLimit $budget.monthlyUsdLimit $budget.warningFraction $budget.inputPrice $budget.outputPrice $budget.cacheReadPrice $budget.cacheCreationPrice -}}
 {{- fail "config.llmBudget values require enabled=true" -}}
 {{- end -}}
+{{- range $model, $prices := .Values.config.llmModelPrices -}}
+{{- range $kind, $price := $prices -}}
+{{- if gt (float64 $price) 1000000000.0 -}}
+{{- fail (printf "config.llmModelPrices %s %s exceeds 1000000000" $model $kind) -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
+{{- if $budget.enabled -}}
+{{- $defaultModel := .Values.config.anthropicModel -}}
+{{- if eq .Values.config.llmProvider "openai" -}}
+{{- $defaultModel = .Values.config.openaiModel -}}
+{{- end -}}
+{{- if hasKey .Values.config.llmModelPrices $defaultModel -}}
+{{- fail "use config.llmBudget prices for the default model" -}}
+{{- end -}}
+{{- range $node, $model := .Values.config.llmNodeModels -}}
+{{- if and (ne $model $defaultModel) (not (hasKey $.Values.config.llmModelPrices $model)) -}}
+{{- fail (printf "config.llmModelPrices must include the model selected for %s" $node) -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
 {{- if not (regexMatch "^https://" (required "config.oidc.issuer is required" .Values.config.oidc.issuer)) -}}
 {{- fail "config.oidc.issuer must use HTTPS" -}}
 {{- end -}}
@@ -117,10 +138,26 @@ spec:
               value: {{ .Values.config.awsRegion | quote }}
             - name: SENTINEL_LLM_PROVIDER
               value: {{ .Values.config.llmProvider | quote }}
+            - name: SENTINEL_LLM_NODE_MODELS
+              value: {{ .Values.config.llmNodeModels | toJson | quote }}
+            - name: SENTINEL_LLM_MODEL_PRICES
+              value: {{ .Values.config.llmModelPrices | toJson | quote }}
+            - name: SENTINEL_LLM_PROVIDER_PROMPT_CACHING
+              value: {{ .Values.config.llmProviderPromptCaching | quote }}
             - name: SENTINEL_ANTHROPIC_MODEL
               value: {{ .Values.config.anthropicModel | quote }}
             - name: SENTINEL_OPENAI_MODEL
               value: {{ .Values.config.openaiModel | quote }}
+            {{- if .Values.config.llmRateLimit.enabled }}
+            - name: SENTINEL_LLM_RATE_LIMIT_ENABLED
+              value: "true"
+            - name: SENTINEL_LLM_REQUESTS_PER_MINUTE
+              value: {{ .Values.config.llmRateLimit.requestsPerMinute | quote }}
+            - name: SENTINEL_LLM_MAX_CONCURRENT
+              value: {{ .Values.config.llmRateLimit.maxConcurrent | quote }}
+            - name: SENTINEL_LLM_RATE_WAIT_SECONDS
+              value: {{ .Values.config.llmRateLimit.waitSeconds | quote }}
+            {{- end }}
             {{- if .Values.config.llmBudget.enabled }}
             - name: SENTINEL_LLM_BUDGET_ENABLED
               value: "true"

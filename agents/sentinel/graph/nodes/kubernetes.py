@@ -17,7 +17,9 @@ from typing import Any
 from uuid import UUID
 
 from langchain_core.callbacks import AsyncCallbackHandler
-from langchain_core.messages import HumanMessage
+from langchain_core.language_models import LanguageModelInput
+from langchain_core.messages import BaseMessage, HumanMessage
+from langchain_core.runnables import Runnable, RunnableConfig, RunnableLambda
 from langgraph.prebuilt import ToolNode, create_react_agent
 
 from sentinel.db.repository import tenant_scoped
@@ -148,13 +150,29 @@ def _brief(state: IncidentState) -> str:
 
 async def kubernetes(state: IncidentState, deps: ReadOnlyNodeDeps) -> dict[str, Any]:
     tools = await deps.k8s_readonly.get_tools()
+    limiter = deps.llm_rate_limiter
     with warnings.catch_warnings():
         # create_react_agent is deprecated in LangGraph V1 (moves to
         # langchain.agents.create_agent in V2); it still works on our pin.
         warnings.simplefilter("ignore")
         # handle_tool_errors=True so one failed MCP call is recorded as
         # evidence (via on_tool_error) without aborting the whole investigation.
-        agent = create_react_agent(deps.chat_model, ToolNode(tools, handle_tool_errors=True))
+        if limiter is None:
+            agent = create_react_agent(
+                deps.model_for("kubernetes"), ToolNode(tools, handle_tool_errors=True)
+            )
+        else:
+            bound_model = deps.model_for("kubernetes").bind_tools(tools)
+
+            async def invoke(messages: LanguageModelInput, config: RunnableConfig) -> BaseMessage:
+                return await limiter.invoke(bound_model, messages, config)
+
+            def resolve_model(
+                _state: Any, _runtime: Any
+            ) -> Runnable[LanguageModelInput, BaseMessage]:
+                return RunnableLambda(invoke)
+
+            agent = create_react_agent(resolve_model, ToolNode(tools, handle_tool_errors=True))
 
     recorder = _EvidenceRecorder(deps, state["incident_id"], state["correlation_id"])
     result = await agent.ainvoke(

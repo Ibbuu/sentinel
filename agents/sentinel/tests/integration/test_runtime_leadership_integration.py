@@ -4,18 +4,20 @@ import asyncio
 import multiprocessing
 import sys
 from datetime import UTC, datetime
+from decimal import Decimal
 from unittest.mock import patch
 from uuid import uuid4
 
 import httpx
 import psycopg
 import pytest
+from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncEngine
 
 from sentinel.api.app import create_app
 from sentinel.config import Settings
 from sentinel.db.engine import create_session_factory
-from sentinel.db.models import LeadershipEpoch
+from sentinel.db.models import LeadershipEpoch, LLMRatePermit, LLMUsage
 from sentinel.db.repository import tenant_scoped
 from sentinel.ha.fencing import StaleLeadership
 from sentinel.tenancy import DEFAULT_TENANT_ID
@@ -34,6 +36,13 @@ from sentinel.tests.integration.test_full_graph_integration import (
 )
 
 pytestmark = pytest.mark.integration
+
+
+class NamedFakeModel(FakeToolCallingModel):
+    model_id: str
+
+    def _get_invocation_params(self, stop=None, **kwargs):
+        return {**super()._get_invocation_params(stop=stop, **kwargs), "model": self.model_id}
 
 
 async def _wait_until(predicate, timeout: float = 20) -> None:
@@ -243,8 +252,22 @@ async def test_active_runtime_recommends_with_fenced_checkpoints(
     if accounting_enabled:
         for message in responses:
             message.usage_metadata = {"input_tokens": 10, "output_tokens": 2, "total_tokens": 12}
-    model = make_chat_model(responses)
-    monkeypatch.setattr("sentinel.llm.build_chat_model", lambda settings: model)
+    if accounting_enabled:
+        models = {
+            "claude-sonnet-4-5": NamedFakeModel(
+                model_id="claude-sonnet-4-5", responses=responses[:1]
+            ),
+            "kube-model": NamedFakeModel(model_id="kube-model", responses=responses[1:3]),
+            "risk-model": NamedFakeModel(model_id="risk-model", responses=responses[3:4]),
+            "rca-model": NamedFakeModel(model_id="rca-model", responses=responses[4:]),
+        }
+        monkeypatch.setattr(
+            "sentinel.llm.build_chat_model",
+            lambda settings, model_name=None: models[model_name or settings.anthropic_model],
+        )
+    else:
+        model = make_chat_model(responses)
+        monkeypatch.setattr("sentinel.llm.build_chat_model", lambda settings: model)
     monkeypatch.setattr(
         "sentinel.mcp.kubernetes.KubernetesMCPClient",
         lambda _url, name: make_k8s_client(
@@ -262,6 +285,20 @@ async def test_active_runtime_recommends_with_fenced_checkpoints(
             "llm_warning_fraction": "0.8",
             "llm_input_price": "1",
             "llm_output_price": "2",
+            "llm_node_models": {
+                "kubernetes": "kube-model",
+                "risk": "risk-model",
+                "rca": "rca-model",
+            },
+            "llm_model_prices": {
+                "kube-model": {"input_per_million": "3", "output_per_million": "4"},
+                "risk-model": {"input_per_million": "5", "output_per_million": "6"},
+                "rca-model": {"input_per_million": "7", "output_per_million": "8"},
+            },
+            "llm_rate_limit_enabled": True,
+            "llm_requests_per_minute": 100,
+            "llm_max_concurrent": 3,
+            "llm_rate_wait_seconds": 5,
         }
         if accounting_enabled
         else {}
@@ -298,8 +335,35 @@ async def test_active_runtime_recommends_with_fenced_checkpoints(
         if accounting_enabled:
             assert usage.status_code == 200
             assert usage.json()["completed_calls"] == 5
+            assert usage.json()["unpriced_calls"] == 0
+            assert Decimal(usage.json()["estimated_cost_usd"]) == Decimal("0.000238")
             assert usage.json()["pending_calls"] == 0
             assert usage.json()["token_warning"] is True
+            async with tenant_scoped(app.state.runtime.session_factory, DEFAULT_TENANT_ID) as (
+                session,
+                _,
+            ):
+                permits = await session.scalar(
+                    select(func.count())
+                    .select_from(LLMRatePermit)
+                    .where(
+                        LLMRatePermit.tenant_id == DEFAULT_TENANT_ID,
+                        LLMRatePermit.released_at.is_not(None),
+                    )
+                )
+                rows = (
+                    await session.execute(select(LLMUsage.model, LLMUsage.estimated_cost_usd))
+                ).all()
+            assert permits == 5
+            assert sorted(rows) == sorted(
+                [
+                    ("claude-sonnet-4-5", Decimal("0.000014")),
+                    ("kube-model", Decimal("0.000038")),
+                    ("kube-model", Decimal("0.000038")),
+                    ("risk-model", Decimal("0.000062")),
+                    ("rca-model", Decimal("0.000086")),
+                ]
+            )
         else:
             assert usage.status_code == 404
 

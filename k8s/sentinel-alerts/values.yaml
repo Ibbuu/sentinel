@@ -17,6 +17,10 @@ llmBudget:
   enabled: false
   snapshotMaxAge: 120
   accountingFailures: 1
+llmRateLimit:
+  enabled: false
+  stateFailures: 1
+  timeouts: 1
 
 # SLOs are separately opt-in and require explicit objectives and coverage.
 slo:

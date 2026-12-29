@@ -27,7 +27,7 @@ class LLMConfigError(RuntimeError):
 _MAX_RETRIES = 6
 
 
-def build_chat_model(settings: Settings) -> BaseChatModel:
+def build_chat_model(settings: Settings, model_name: str | None = None) -> BaseChatModel:
     """Construct the chat model for ``settings.llm_provider``."""
     if settings.llm_provider == "openai":
         if not settings.openai_api_key:
@@ -35,7 +35,7 @@ def build_chat_model(settings: Settings) -> BaseChatModel:
         from langchain_openai import ChatOpenAI
 
         return ChatOpenAI(
-            model=settings.openai_model,
+            model=model_name or settings.openai_model,
             api_key=SecretStr(settings.openai_api_key),
             timeout=60.0,
             max_retries=_MAX_RETRIES,
@@ -47,10 +47,13 @@ def build_chat_model(settings: Settings) -> BaseChatModel:
     from langchain_anthropic import ChatAnthropic
 
     return ChatAnthropic(
-        model_name=settings.anthropic_model,
+        model_name=model_name or settings.anthropic_model,
         api_key=SecretStr(settings.anthropic_api_key),
         max_tokens_to_sample=1024,
         timeout=60.0,
         stop=None,
         max_retries=_MAX_RETRIES,
+        model_kwargs=(
+            {"cache_control": {"type": "ephemeral"}} if settings.llm_provider_prompt_caching else {}
+        ),
     )

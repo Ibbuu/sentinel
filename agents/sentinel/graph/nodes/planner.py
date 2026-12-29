@@ -11,7 +11,7 @@ from collections.abc import Sequence
 from typing import Any
 
 from langchain_core.language_models import BaseChatModel
-from langchain_core.messages import AnyMessage, HumanMessage, SystemMessage
+from langchain_core.messages import BaseMessage, HumanMessage, SystemMessage
 
 from sentinel.db.repository import tenant_scoped
 from sentinel.events.catalog import EventType, build_event
@@ -19,6 +19,7 @@ from sentinel.events.outbox import emit
 from sentinel.graph.context import incident_focus
 from sentinel.graph.deps import ReadOnlyNodeDeps
 from sentinel.graph.state import IncidentState, Plan
+from sentinel.llm_rate_limit import LLMRateLimiter
 
 MAX_STEPS = 3
 
@@ -75,10 +76,13 @@ def parse_and_validate_plan(content: str, tool_names: Sequence[str]) -> list[dic
 
 
 async def generate_plan(
-    chat_model: BaseChatModel, trigger_summary: str, tool_names: Sequence[str]
+    chat_model: BaseChatModel,
+    trigger_summary: str,
+    tool_names: Sequence[str],
+    rate_limiter: LLMRateLimiter | None = None,
 ) -> list[dict[str, str]]:
     """Prompt the model for a plan, re-prompting once on a validation error."""
-    messages: list[AnyMessage] = [
+    messages: list[BaseMessage] = [
         SystemMessage(_system_prompt(tool_names)),
         HumanMessage(
             f"The incident concerns: {trigger_summary}. "
@@ -87,7 +91,11 @@ async def generate_plan(
     ]
     last_error: PlannerError | None = None
     for _attempt in range(2):
-        response = await chat_model.ainvoke(messages)
+        response = (
+            await rate_limiter.invoke(chat_model, messages)
+            if rate_limiter is not None
+            else await chat_model.ainvoke(messages)
+        )
         content = response.content if isinstance(response.content, str) else str(response.content)
         try:
             return parse_and_validate_plan(content, tool_names)
@@ -106,7 +114,9 @@ async def planner(state: IncidentState, deps: ReadOnlyNodeDeps) -> dict[str, Any
     tool_names = [t.name for t in tools]
 
     trigger = state["trigger"]
-    steps = await generate_plan(deps.chat_model, incident_focus(trigger), tool_names)
+    steps = await generate_plan(
+        deps.model_for("planner"), incident_focus(trigger), tool_names, deps.llm_rate_limiter
+    )
 
     incident_id = state["incident_id"]
     async with tenant_scoped(deps.session_factory, deps.tenant_id) as (session, repo):

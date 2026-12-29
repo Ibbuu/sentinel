@@ -86,7 +86,11 @@ async def _generate_rca(deps: ReadOnlyNodeDeps, state: IncidentState, status: st
             f"Evidence items: {len(state.get('evidence', []))}"
         ),
     ]
-    response = await deps.chat_model.ainvoke(messages)
+    response = (
+        await deps.llm_rate_limiter.invoke(deps.model_for("rca"), messages)
+        if deps.llm_rate_limiter is not None
+        else await deps.model_for("rca").ainvoke(messages)
+    )
     return response.content if isinstance(response.content, str) else str(response.content)
 
 

@@ -38,6 +38,49 @@
         "llmProvider": {"enum": ["anthropic", "openai"]},
         "anthropicModel": {"type": "string", "minLength": 1},
         "openaiModel": {"type": "string", "minLength": 1},
+        "llmNodeModels": {
+          "type": "object",
+          "propertyNames": {"enum": ["planner", "kubernetes", "risk", "rca"]},
+          "additionalProperties": {"type": "string", "pattern": "^\\S(.*\\S)?$"}
+        },
+        "llmProviderPromptCaching": {"type": "boolean"},
+        "llmModelPrices": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "input_per_million": {"$ref": "#/definitions/modelPrice"},
+              "output_per_million": {"$ref": "#/definitions/modelPrice"},
+              "cache_read_per_million": {"$ref": "#/definitions/modelPrice"},
+              "cache_creation_per_million": {"$ref": "#/definitions/modelPrice"}
+            },
+            "required": ["input_per_million", "output_per_million"]
+          }
+        },
+        "llmRateLimit": {
+          "type": "object",
+          "properties": {
+            "enabled": {"type": "boolean"},
+            "requestsPerMinute": {"type": "integer"},
+            "maxConcurrent": {"type": "integer"},
+            "waitSeconds": {"type": "number"}
+          },
+          "required": ["enabled", "requestsPerMinute", "maxConcurrent", "waitSeconds"],
+          "allOf": [{
+            "if": {"properties": {"enabled": {"const": true}}},
+            "then": {"properties": {
+              "requestsPerMinute": {"minimum": 1, "maximum": 1000000},
+              "maxConcurrent": {"minimum": 1, "maximum": 10000},
+              "waitSeconds": {"exclusiveMinimum": 0, "maximum": 900}
+            }},
+            "else": {"properties": {
+              "requestsPerMinute": {"const": 0},
+              "maxConcurrent": {"const": 0},
+              "waitSeconds": {"const": 0}
+            }}
+          }]
+        },
         "llmBudget": {
           "type": "object",
           "properties": {
@@ -92,6 +135,7 @@
     }
   },
   "definitions": {
+    "modelPrice": {"type": "string", "pattern": "^[0-9]+(\\.[0-9]{1,12})?$"},
     "requiredSecret": {
       "type": "object",
       "properties": {

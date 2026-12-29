@@ -28,6 +28,23 @@ def configured_prices(settings: Settings) -> ModelPrices:
     )
 
 
+def configured_model_prices(settings: Settings) -> dict[str, ModelPrices]:
+    default_model = (
+        settings.openai_model if settings.llm_provider == "openai" else settings.anthropic_model
+    )
+    prices = {default_model: configured_prices(settings)}
+    for model, config in settings.llm_model_prices.items():
+        if model not in settings.llm_node_models.values():
+            continue
+        prices[model] = ModelPrices(
+            input_per_million=config.input_per_million,
+            output_per_million=config.output_per_million,
+            cache_read_per_million=config.cache_read_per_million,
+            cache_creation_per_million=config.cache_creation_per_million,
+        )
+    return prices
+
+
 def budget_status(snapshot: MonthlyUsage, settings: Settings) -> dict[str, object]:
     token_limit = settings.llm_monthly_token_limit
     usd_limit = settings.llm_monthly_usd_limit

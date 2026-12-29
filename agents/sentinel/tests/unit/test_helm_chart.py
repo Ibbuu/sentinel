@@ -174,6 +174,33 @@ def test_llm_budget_is_opt_in_and_requires_explicit_values() -> None:
     )
 
 
+def test_node_models_prices_and_provider_cache_chart() -> None:
+    budget = (
+        "--set",
+        "config.llmBudget.enabled=true,config.llmProviderPromptCaching=true",
+        "--set-string",
+        "config.llmBudget.monthlyTokenLimit=1000,config.llmBudget.monthlyUsdLimit=50,"
+        "config.llmBudget.warningFraction=0.8,config.llmBudget.inputPrice=2,"
+        "config.llmBudget.outputPrice=10",
+        "--set-string",
+        "config.llmNodeModels.planner=other",
+    )
+    assert render(*budget).returncode != 0
+    result = render(
+        *budget,
+        "--set-json",
+        'config.llmModelPrices={"other":{"input_per_million":"3","output_per_million":"4"}}',
+    )
+    assert result.returncode == 0, result.stderr
+    resources = {doc["kind"]: doc for doc in yaml.safe_load_all(result.stdout) if doc}
+    env = resources["Deployment"]["spec"]["template"]["spec"]["containers"][0]["env"]
+    values = {item["name"]: item.get("value") for item in env}
+    assert yaml.safe_load(values["SENTINEL_LLM_NODE_MODELS"]) == {"planner": "other"}
+    assert yaml.safe_load(values["SENTINEL_LLM_MODEL_PRICES"])["other"]["input_per_million"] == "3"
+    assert values["SENTINEL_LLM_PROVIDER_PROMPT_CACHING"] == "true"
+    assert render("--set-string", "config.llmNodeModels.unknown=other").returncode != 0
+
+
 def test_llm_budget_alerts_are_opt_in() -> None:
     result = render_alerts(*ALERT_VALUES, "--set", "llmBudget.enabled=true")
     assert result.returncode == 0, result.stderr
@@ -184,6 +211,31 @@ def test_llm_budget_alerts_are_opt_in() -> None:
         "SentinelLLMBudgetWarning",
         "SentinelLLMUsageUncertain",
         "SentinelLLMAccountingFailures",
+    }
+
+
+def test_llm_rate_limit_chart_configuration_and_alerts() -> None:
+    assert render("--set", "config.llmRateLimit.enabled=true").returncode != 0
+    assert render("--set", "config.llmRateLimit.requestsPerMinute=1").returncode != 0
+    result = render(
+        "--set",
+        "config.llmRateLimit.enabled=true,config.llmRateLimit.requestsPerMinute=10,"
+        "config.llmRateLimit.maxConcurrent=2,config.llmRateLimit.waitSeconds=5",
+    )
+    assert result.returncode == 0, result.stderr
+    resources = {doc["kind"]: doc for doc in yaml.safe_load_all(result.stdout) if doc}
+    env = resources["Deployment"]["spec"]["template"]["spec"]["containers"][0]["env"]
+    values = {item["name"]: item.get("value") for item in env}
+    assert values["SENTINEL_LLM_REQUESTS_PER_MINUTE"] == "10"
+    assert values["SENTINEL_LLM_MAX_CONCURRENT"] == "2"
+    assert values["SENTINEL_LLM_RATE_WAIT_SECONDS"] == "5"
+    alerts = render_alerts(*ALERT_VALUES, "--set", "llmRateLimit.enabled=true")
+    assert alerts.returncode == 0, alerts.stderr
+    docs = [doc for doc in yaml.safe_load_all(alerts.stdout) if doc]
+    rules = next(doc for doc in docs if doc["metadata"]["name"].endswith("-llm-rate"))
+    assert {rule["alert"] for rule in rules["spec"]["groups"][0]["rules"]} == {
+        "SentinelLLMRateStateFailures",
+        "SentinelLLMRateTimeouts",
     }
 
 
@@ -466,6 +518,53 @@ def test_llm_budget_alert_behavior(tmp_path: Path) -> None:
                     {"eval_time": "5m", "alertname": "SentinelLLMUsageUncertain", "exp_alerts": []},
                 ],
             },
+        ],
+    )
+
+
+@pytest.mark.skipif(
+    os.environ.get("SENTINEL_PROMTOOL_DOCKER") != "1",
+    reason="set SENTINEL_PROMTOOL_DOCKER=1 to run Prometheus rule behavior tests",
+)
+def test_llm_rate_alert_behavior(tmp_path: Path) -> None:
+    result = render_alerts(*ALERT_VALUES, "--set", "llmRateLimit.enabled=true")
+    assert result.returncode == 0, result.stderr
+    docs = [doc for doc in yaml.safe_load_all(result.stdout) if doc]
+    rule = next(doc for doc in docs if doc["metadata"]["name"].endswith("-llm-rate"))
+    annotations = {
+        entry["alert"]: entry["annotations"] for entry in rule["spec"]["groups"][0]["rules"]
+    }
+    labels = {
+        "severity": "warning",
+        "sentinel_namespace": "default",
+        "sentinel_scrape_job": "sentinel-pods",
+    }
+    run_promtool(
+        tmp_path,
+        rule["spec"]["groups"],
+        [
+            {
+                "input_series": [
+                    {
+                        "series": 'sentinel_llm_rate_state_failures_total{job="sentinel-pods",namespace="default",instance="a"}',
+                        "values": "0 0 2 2 2 2 2",
+                    },
+                    {
+                        "series": 'sentinel_llm_rate_timeouts_total{job="sentinel-pods",namespace="default",instance="a"}',
+                        "values": "0 0 2 2 2 2 2",
+                    },
+                ],
+                "alert_rule_test": [
+                    {
+                        "eval_time": "5m",
+                        "alertname": name,
+                        "exp_alerts": [
+                            {"exp_labels": labels, "exp_annotations": annotations[name]}
+                        ],
+                    }
+                    for name in ("SentinelLLMRateStateFailures", "SentinelLLMRateTimeouts")
+                ],
+            }
         ],
     )
 

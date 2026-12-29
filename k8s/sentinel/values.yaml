@@ -37,6 +37,16 @@ config:
   llmProvider: anthropic
   anthropicModel: claude-sonnet-4-5
   openaiModel: gpt-4o
+  # Optional node names: planner, kubernetes, risk, rca.
+  llmNodeModels: {}
+  llmProviderPromptCaching: false
+  # Non-default model name -> input_per_million / output_per_million, etc.
+  llmModelPrices: {}
+  llmRateLimit:
+    enabled: false
+    requestsPerMinute: 0
+    maxConcurrent: 0
+    waitSeconds: 0
   llmBudget:
     enabled: false
     monthlyTokenLimit: ""

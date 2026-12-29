@@ -17,7 +17,7 @@ from typing import Any
 from uuid import UUID
 
 from langchain_core.language_models import BaseChatModel
-from langchain_core.messages import AnyMessage, HumanMessage, SystemMessage
+from langchain_core.messages import BaseMessage, HumanMessage, SystemMessage
 from langgraph.types import interrupt
 from pydantic import BaseModel, Field, ValidationError
 
@@ -34,6 +34,7 @@ from sentinel.graph.state import (
     IncidentState,
     ProposedAction,
 )
+from sentinel.llm_rate_limit import LLMRateLimiter
 
 
 class RiskError(RuntimeError):
@@ -287,6 +288,7 @@ async def assess_risk(
     evidence_text: str,
     grounding_text: str | None = None,
     attempts_note: str = "",
+    rate_limiter: LLMRateLimiter | None = None,
 ) -> RiskAssessment:
     """The risk reasoning in isolation: diagnose, then either propose a grounded
     remediation or recommend a human fix, re-prompting if the output is
@@ -300,13 +302,17 @@ async def assess_risk(
     if attempts_note:
         human += f"{attempts_note}\n\n"
     human += "Diagnose the root cause, then either propose a grounded remediation or recommend a human fix."
-    messages: list[AnyMessage] = [
+    messages: list[BaseMessage] = [
         SystemMessage(_system_prompt(focus)),
         HumanMessage(human),
     ]
     last_error: str | None = None
     for _attempt in range(3):
-        response = await chat_model.ainvoke(messages)
+        response = (
+            await rate_limiter.invoke(chat_model, messages)
+            if rate_limiter is not None
+            else await chat_model.ainvoke(messages)
+        )
         content = response.content if isinstance(response.content, str) else str(response.content)
         try:
             assessment = parse_risk_assessment(content)
@@ -351,7 +357,14 @@ async def _assess(deps: ReadOnlyNodeDeps, state: IncidentState) -> RiskAssessmen
     focus = incident_focus(state["trigger"])
     prompt_text, grounding_text = await _evidence_texts(deps, state["incident_id"])
     attempts_note = await _prior_attempts_note(deps, state["incident_id"])
-    return await assess_risk(deps.chat_model, focus, prompt_text, grounding_text, attempts_note)
+    return await assess_risk(
+        deps.model_for("risk"),
+        focus,
+        prompt_text,
+        grounding_text,
+        attempts_note,
+        deps.llm_rate_limiter,
+    )
 
 
 def _interrupt_payload(approval: Approval) -> dict[str, str]:
