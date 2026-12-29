@@ -5,17 +5,17 @@ All runtime configuration is read from the environment via
 (e.g. ``SENTINEL_DATABASE_URL``); ``ANTHROPIC_API_KEY`` is read unprefixed
 so it matches the convention every other tool in this repo already uses.
 
-LangSmith tracing is configured entirely through its own environment
-variables (``LANGSMITH_TRACING``, ``LANGSMITH_API_KEY``,
-``LANGSMITH_PROJECT``) as of Phase 0 — it is deliberately *not* modelled
-here, so there is nothing to remove or re-add.
+Production tracing uses explicit Sentinel settings and exports only bounded
+run metadata to a customer-managed LangSmith endpoint.
 """
 
+from decimal import Decimal
 from functools import lru_cache
 from typing import Literal
+from urllib.parse import urlsplit
 from uuid import UUID
 
-from pydantic import AliasChoices, Field, SecretStr
+from pydantic import AliasChoices, Field, SecretStr, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 from sentinel.tenancy import DEFAULT_TENANT_ID
@@ -106,6 +106,43 @@ class Settings(BaseSettings):
     )
     openai_model: str = "gpt-4o"
 
+    # Opt-in, warn-only estimates. Prices are USD per million tokens.
+    llm_budget_enabled: bool = False
+    llm_monthly_token_limit: int | None = Field(default=None, gt=0, le=2**63 - 1)
+    llm_monthly_usd_limit: Decimal | None = Field(
+        default=None, gt=0, le=10**12, allow_inf_nan=False
+    )
+    llm_warning_fraction: Decimal | None = Field(default=None, gt=0, le=1, allow_inf_nan=False)
+    llm_input_price: Decimal | None = Field(default=None, ge=0, le=10**9, allow_inf_nan=False)
+    llm_output_price: Decimal | None = Field(default=None, ge=0, le=10**9, allow_inf_nan=False)
+    llm_cache_read_price: Decimal | None = Field(default=None, ge=0, le=10**9, allow_inf_nan=False)
+    llm_cache_creation_price: Decimal | None = Field(
+        default=None, ge=0, le=10**9, allow_inf_nan=False
+    )
+
+    @model_validator(mode="after")
+    def validate_llm_budget(self) -> "Settings":
+        required = (
+            self.llm_monthly_token_limit,
+            self.llm_monthly_usd_limit,
+            self.llm_warning_fraction,
+            self.llm_input_price,
+            self.llm_output_price,
+        )
+        optional = (self.llm_cache_read_price, self.llm_cache_creation_price)
+        if self.llm_budget_enabled and any(value is None for value in required):
+            raise ValueError("LLM budget requires limits, warning fraction, and model prices")
+        if not self.llm_budget_enabled and any(
+            value is not None for value in (*required, *optional)
+        ):
+            raise ValueError("LLM budget values require llm_budget_enabled")
+        for value in (self.llm_input_price, self.llm_output_price, *optional):
+            if value is not None:
+                exponent = value.as_tuple().exponent
+                if isinstance(exponent, int) and exponent < -12:
+                    raise ValueError("LLM model prices allow at most 12 decimal places")
+        return self
+
     # --- Auth: OIDC + operator RBAC (ADR 0017 §1-2) ------------------------
     # Operators authenticate with an OIDC Bearer token (Google / Okta / Azure AD
     # / generic). The API validates it against the issuer's JWKS (aud + iss +
@@ -124,6 +161,55 @@ class Settings(BaseSettings):
     # --- Logging ------------------------------------------------------------
     log_level: str = "INFO"
     metrics_bearer_token: SecretStr | None = Field(default=None, min_length=32)
+
+    # --- Opt-in metadata-only tracing --------------------------------------
+    tracing_endpoint: str | None = None
+    tracing_api_key: SecretStr | None = Field(default=None, min_length=1)
+    tracing_project: str | None = Field(default=None, min_length=1)
+    tracing_sampling_rate: float | None = Field(default=None, gt=0, le=1)
+
+    @field_validator("tracing_endpoint")
+    @classmethod
+    def validate_tracing_endpoint(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        parsed = urlsplit(value)
+        try:
+            port = parsed.port
+        except ValueError as exc:
+            raise ValueError("tracing endpoint has an invalid port") from exc
+        if (
+            parsed.scheme != "https"
+            or not parsed.hostname
+            or parsed.username is not None
+            or parsed.password is not None
+            or "?" in value
+            or "#" in value
+            or (port is not None and port == 0)
+            or any(char.isspace() or ord(char) < 32 or ord(char) == 127 for char in value)
+            or "\\" in value
+        ):
+            raise ValueError("tracing endpoint must be an HTTPS URL without credentials or query")
+        return value.rstrip("/")
+
+    @model_validator(mode="after")
+    def validate_tracing_settings(self) -> "Settings":
+        values = (
+            self.tracing_endpoint,
+            self.tracing_api_key,
+            self.tracing_project,
+            self.tracing_sampling_rate,
+        )
+        if any(value is not None for value in values) and any(value is None for value in values):
+            raise ValueError("all tracing settings must be configured together")
+        if (
+            self.tracing_project is not None
+            and self.tracing_project != self.tracing_project.strip()
+        ):
+            raise ValueError("tracing project must not have surrounding whitespace")
+        if self.tracing_api_key is not None and not self.tracing_api_key.get_secret_value().strip():
+            raise ValueError("tracing API key must not be blank")
+        return self
 
 
 @lru_cache

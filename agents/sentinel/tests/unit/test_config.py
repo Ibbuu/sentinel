@@ -52,3 +52,87 @@ def test_missing_required_field_raises(monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.delenv(var, raising=False)
     with pytest.raises(ValueError):
         Settings()
+
+
+@pytest.mark.parametrize(
+    "values",
+    [
+        {"tracing_endpoint": "http://traces.internal"},
+        {"tracing_endpoint": "https://user:password@traces.internal"},
+        {"tracing_endpoint": "https://traces.internal?api_key=secret"},
+        {
+            "tracing_endpoint": "https://traces.internal",
+            "tracing_api_key": "test-key",
+            "tracing_project": "sentinel",
+        },
+        {
+            "tracing_endpoint": "https://traces.internal",
+            "tracing_api_key": "test-key",
+            "tracing_project": "sentinel",
+            "tracing_sampling_rate": 1.1,
+        },
+    ],
+)
+def test_trace_configuration_fails_closed(values: dict) -> None:
+    with pytest.raises(ValueError):
+        Settings(database_url="postgresql+psycopg://localhost/db", s3_bucket="test", **values)
+
+
+def test_trace_configuration_accepts_explicit_customer_endpoint() -> None:
+    settings = Settings(
+        database_url="postgresql+psycopg://localhost/db",
+        s3_bucket="test",
+        tracing_endpoint="https://traces.internal",
+        tracing_api_key="test-key",
+        tracing_project="sentinel",
+        tracing_sampling_rate=0.25,
+    )
+    assert settings.tracing_sampling_rate == 0.25
+    assert "test-key" not in repr(settings)
+
+
+def test_llm_budget_requires_explicit_limits_and_prices() -> None:
+    with pytest.raises(ValueError, match="LLM budget"):
+        Settings(
+            database_url="postgresql+psycopg://localhost/db",
+            s3_bucket="test",
+            llm_budget_enabled=True,
+        )
+    settings = Settings(
+        database_url="postgresql+psycopg://localhost/db",
+        s3_bucket="test",
+        llm_budget_enabled=True,
+        llm_monthly_token_limit=100000,
+        llm_monthly_usd_limit="50",
+        llm_warning_fraction="0.8",
+        llm_input_price="2.5",
+        llm_output_price="10",
+    )
+    assert settings.llm_budget_enabled
+    assert settings.llm_monthly_token_limit == 100000
+
+
+@pytest.mark.parametrize(
+    "overrides",
+    [
+        {"llm_monthly_token_limit": 0},
+        {"llm_monthly_usd_limit": "NaN"},
+        {"llm_warning_fraction": "1.1"},
+        {"llm_input_price": "-1"},
+        {"llm_output_price": "1000000001"},
+    ],
+)
+def test_invalid_llm_budget_values_are_rejected(overrides: dict) -> None:
+    values = {
+        "database_url": "postgresql+psycopg://localhost/db",
+        "s3_bucket": "test",
+        "llm_budget_enabled": True,
+        "llm_monthly_token_limit": 100000,
+        "llm_monthly_usd_limit": "50",
+        "llm_warning_fraction": "0.8",
+        "llm_input_price": "2.5",
+        "llm_output_price": "10",
+    }
+    values.update(overrides)
+    with pytest.raises(ValueError):
+        Settings(**values)

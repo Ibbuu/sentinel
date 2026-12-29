@@ -16,13 +16,16 @@ with fakes + an ``InMemorySaver`` — the "no-LLM mode" of ADR 0006.
 import asyncio
 import contextlib
 import logging
+import time
 from collections.abc import AsyncIterator
+from datetime import UTC, datetime
 from typing import Any, Literal
 from uuid import UUID
 
 from langchain_core.runnables import RunnableConfig
 from langgraph.graph.state import CompiledStateGraph
 from langgraph.types import Command
+from langsmith import tracing_context
 from pydantic import BaseModel, ValidationError
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
@@ -37,9 +40,13 @@ from sentinel.graph.state import IncidentState, TriggerRef, new_incident_state
 from sentinel.ingesters.alertmanager import AlertmanagerIngester
 from sentinel.ingesters.manual import ManualIngester
 from sentinel.ingesters.service import IngestResult, IngestService
+from sentinel.llm_accounting import LLMUsageRecorder
+from sentinel.log import get_logger
 from sentinel.metrics import RuntimeMetrics
+from sentinel.tracing import MetadataTracer, RunOutcome, RunRecord, build_metadata_tracer
 
 log = logging.getLogger(__name__)
+accounting_log = get_logger(__name__)
 
 #: Statuses from which an incident never moves again — a failed background run
 #: must not overwrite one of these.
@@ -92,6 +99,8 @@ class IncidentRuntime:
         self._dispatch_enabled = True
         self._requests: set[asyncio.Task[Any]] = set()
         self.metrics = RuntimeMetrics()
+        self.tracer: MetadataTracer | None = None
+        self.llm_recorder: LLMUsageRecorder | None = None
 
     @property
     def serving(self) -> bool:
@@ -152,10 +161,13 @@ class IncidentRuntime:
     def _thread_config(self, incident_id: UUID) -> RunnableConfig:
         # A generous recursion limit: the remediation loop (up to 3 attempts, each
         # re-investigating) visits many nodes, well past LangGraph's default 25.
-        return {
+        config: RunnableConfig = {
             "configurable": {"thread_id": f"{self._tenant_id}:{incident_id}"},
             "recursion_limit": 60,
         }
+        if self.llm_recorder is not None:
+            config["callbacks"] = [self.llm_recorder]
+        return config
 
     def _spawn(self, incident_id: UUID, coro: Any) -> None:
         self._active_incidents.add(incident_id)
@@ -165,9 +177,19 @@ class IncidentRuntime:
         task.add_done_callback(lambda _task: self._active_incidents.discard(incident_id))
 
     async def _guard(self, incident_id: UUID, coro: Any) -> None:
+        started = time.monotonic()
+        started_at = datetime.now(UTC)
+        outcome: RunOutcome = "completed"
+        self.metrics.graph_runs_started.inc()
+        self.metrics.graph_runs_active.inc()
         try:
-            await coro
+            with tracing_context(enabled=False):
+                await coro
+        except asyncio.CancelledError:
+            outcome = "cancelled"
+            raise
         except Exception:  # noqa: BLE001 — a background run must not crash the loop
+            outcome = "failed"
             self.metrics.graph_run_failures.inc()
             log.exception("graph.run_failed")
             # A node raised (MCP outage, exhausted LLM retries, a bug). Without
@@ -176,6 +198,15 @@ class IncidentRuntime:
             # is legitimately paused awaiting a human (a pending approval), which
             # the resume flow still owns.
             await self._mark_failed(incident_id)
+        finally:
+            self.metrics.graph_runs_active.dec()
+            self.metrics.graph_run_duration.labels(outcome=outcome).observe(
+                time.monotonic() - started
+            )
+            if self.tracer is not None:
+                self.tracer.record(
+                    RunRecord(start=started_at, end=datetime.now(UTC), outcome=outcome)
+                )
 
     async def _mark_failed(self, incident_id: UUID) -> None:
         try:
@@ -328,7 +359,8 @@ class IncidentRuntime:
             if incident_id in self._active_incidents:
                 continue
             config = self._thread_config(incident_id)
-            snapshot = await self._graph.aget_state(config)
+            with tracing_context(enabled=False):
+                snapshot = await self._graph.aget_state(config)
             matching = any(
                 isinstance(interrupt.value, dict)
                 and interrupt.value.get("approval_id") == str(approval_id)
@@ -397,6 +429,7 @@ async def build_runtime(settings: Settings) -> AsyncIterator[IncidentRuntime]:
     from sentinel.ha.leadership import PostgresLeadership
     from sentinel.ha.supervisor import supervise_session
     from sentinel.llm import build_chat_model
+    from sentinel.llm_budget import configured_prices, run_budget_monitor
     from sentinel.mcp.kubernetes import KubernetesMCPClient
 
     engine = create_engine(settings.database_url)
@@ -451,6 +484,7 @@ async def build_runtime(settings: Settings) -> AsyncIterator[IncidentRuntime]:
             tenant_id=settings.tenant_id,
             identity_labels=settings.alert_identity_labels,
         )
+        runtime.tracer = build_metadata_tracer(settings, runtime.metrics)
         runtime.set_serving(False)
 
         async def supervise() -> None:
@@ -465,6 +499,7 @@ async def build_runtime(settings: Settings) -> AsyncIterator[IncidentRuntime]:
                             nonlocal valid
                             valid = False
                             runtime.set_serving(False)
+                            runtime.metrics.llm_budget_enabled.set(0)
 
                         async def activate() -> None:
                             nonlocal valid
@@ -475,6 +510,36 @@ async def build_runtime(settings: Settings) -> AsyncIterator[IncidentRuntime]:
                                 token = await leadership.advance_epoch()
                                 fenced_factory = create_fenced_session_factory(engine, token)
                                 await pause_for_acquisition(fenced_factory, token, registry)
+                                if settings.llm_budget_enabled:
+                                    try:
+                                        async with asyncio.timeout(5):
+                                            async with tenant_scoped(
+                                                fenced_factory, settings.tenant_id
+                                            ) as (_, repo):
+                                                await repo.recover_llm_usage(
+                                                    current_epoch=token.epoch
+                                                )
+                                    except Exception as exc:  # noqa: BLE001 — warn-only accounting
+                                        runtime.metrics.llm_accounting_failures.inc()
+                                        accounting_log.error(
+                                            "llm.usage_recovery_failed",
+                                            failure_type=type(exc).__name__,
+                                        )
+                                    runtime.llm_recorder = LLMUsageRecorder(
+                                        session_factory=fenced_factory,
+                                        tenant_id=settings.tenant_id,
+                                        epoch=token.epoch,
+                                        provider=settings.llm_provider,
+                                        model=(
+                                            settings.openai_model
+                                            if settings.llm_provider == "openai"
+                                            else settings.anthropic_model
+                                        ),
+                                        prices=configured_prices(settings),
+                                        metrics=runtime.metrics,
+                                    )
+                                    runtime.metrics.llm_budget_updated.set(0)
+                                    runtime.metrics.llm_budget_enabled.set(1)
                                 await leadership.setup_checkpoint_schema()
                                 fenced_saver = FencedPostgresSaver(pool, token)
                                 deps.session_factory = fenced_factory
@@ -499,6 +564,18 @@ async def build_runtime(settings: Settings) -> AsyncIterator[IncidentRuntime]:
                                     ),
                                     asyncio.create_task(runtime.run_start_dispatcher(leader_stop)),
                                 ]
+                                if settings.llm_budget_enabled:
+                                    workers.append(
+                                        asyncio.create_task(
+                                            run_budget_monitor(
+                                                fenced_factory,
+                                                token,
+                                                settings,
+                                                runtime.metrics,
+                                                leader_stop,
+                                            )
+                                        )
+                                    )
                                 runtime.set_serving(True)
                                 done, _ = await asyncio.wait(
                                     workers, return_when=asyncio.FIRST_COMPLETED
@@ -536,5 +613,11 @@ async def build_runtime(settings: Settings) -> AsyncIterator[IncidentRuntime]:
         finally:
             runtime.set_serving(False)
             stop.set()
-            await supervisor
-            await engine.dispose()
+            try:
+                await supervisor
+            finally:
+                try:
+                    if runtime.tracer is not None:
+                        await runtime.tracer.aclose()
+                finally:
+                    await engine.dispose()

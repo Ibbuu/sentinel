@@ -33,3 +33,6 @@ new one instead.
 | [0024](0024-fenced-leadership-runtime.md) | Fenced leader runtime and conservative acquisition | Accepted (deployed validation pending) |
 | [0025](0025-automated-maintenance-upgrades.md) | Externally orchestrated maintenance upgrades | Accepted (prototype implemented; deployed validation pending) |
 | [0026](0026-recommendation-only-remediation.md) | Recommendation-only remediation pending safety guarantees | Accepted (local implementation; deployed validation pending) |
+| [0027](0027-metadata-only-tracing.md) | Customer-managed, metadata-only LangSmith tracing | Accepted (local implementation; deployed validation pending) |
+| [0028](0028-initial-self-observability-slos.md) | Initial self-observability SLO indicators | Accepted (local implementation; deployed validation pending) |
+| [0029](0029-estimated-llm-budget.md) | Warn-only estimated LLM budget | Accepted (local implementation; deployed validation pending) |

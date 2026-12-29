@@ -11,6 +11,7 @@ guarantee.
 """
 
 import uuid
+from datetime import UTC, datetime
 
 import pytest
 from sqlalchemy import text
@@ -19,7 +20,7 @@ from sqlalchemy.ext.asyncio import AsyncEngine
 
 from sentinel.db.engine import create_session_factory
 from sentinel.db.models import LeadershipEpoch
-from sentinel.db.repository import tenant_scoped
+from sentinel.db.repository import LLMUsageConflict, tenant_scoped
 from sentinel.ha.fencing import StaleLeadership, create_fenced_session_factory, fence_transaction
 from sentinel.ha.leadership import PostgresLeadership
 from sentinel.ha.token import LeadershipToken
@@ -32,6 +33,9 @@ pytestmark = pytest.mark.rls
 TENANT_SCOPED_TABLES = [
     "incidents",
     "leadership_epochs",
+    "llm_usage",
+    "llm_rate_locks",
+    "llm_rate_permits",
     "write_gates",
     "plans",
     "evidence",
@@ -161,6 +165,57 @@ async def test_leadership_epoch_fencing_is_tenant_isolated(rls_engine: AsyncEngi
         await fence_transaction(session, LeadershipToken(tenant_id=a, epoch=1))
         with pytest.raises(StaleLeadership):
             await fence_transaction(session, LeadershipToken(tenant_id=b, epoch=1))
+
+
+async def test_llm_usage_is_tenant_isolated_and_fenced(rls_engine: AsyncEngine) -> None:
+    a, b = uuid.uuid4(), uuid.uuid4()
+    await _seed_tenants(rls_engine, a, b)
+    sf = create_session_factory(rls_engine)
+    run_id = uuid.uuid4()
+    async with tenant_scoped(sf, a) as (session, repo):
+        session.add(LeadershipEpoch(tenant_id=a, epoch=1))
+        await repo.start_llm_usage(run_id=run_id, epoch=1, provider="test", model="m", prices=None)
+    async with tenant_scoped(sf, b) as (session, repo):
+        assert (await repo.monthly_llm_usage(datetime.now(UTC))).pending_calls == 0
+        assert (await session.execute(text("SELECT count(*) FROM llm_usage"))).scalar_one() == 0
+        with pytest.raises(LLMUsageConflict):
+            await repo.mark_llm_usage_unknown(run_id, "missing_usage")
+    async with tenant_scoped(sf, a) as (session, _repo):
+        await session.execute(
+            text("UPDATE leadership_epochs SET epoch = 2 WHERE tenant_id = :tenant"),
+            {"tenant": a},
+        )
+    stale = create_fenced_session_factory(rls_engine, LeadershipToken(tenant_id=a, epoch=1))
+    with pytest.raises(StaleLeadership):
+        async with tenant_scoped(stale, a) as (_session, repo):
+            await repo.mark_llm_usage_unknown(run_id, "missing_usage")
+    current = create_fenced_session_factory(rls_engine, LeadershipToken(tenant_id=a, epoch=2))
+    async with tenant_scoped(current, a) as (_session, repo):
+        assert await repo.recover_llm_usage(current_epoch=2) == 1
+        assert (await repo.monthly_llm_usage(datetime.now(UTC))).unknown_calls == 1
+
+
+async def test_llm_rate_permits_are_tenant_isolated(rls_engine: AsyncEngine) -> None:
+    a, b = uuid.uuid4(), uuid.uuid4()
+    await _seed_tenants(rls_engine, a, b)
+    factory = create_session_factory(rls_engine)
+    run_id = uuid.uuid4()
+    async with tenant_scoped(factory, a) as (_, repo):
+        assert await repo.acquire_llm_permit(
+            run_id=run_id, max_per_minute=1, max_concurrent=1, lease_seconds=60
+        )
+    async with tenant_scoped(factory, b) as (session, repo):
+        assert (
+            await session.execute(text("SELECT count(*) FROM llm_rate_permits"))
+        ).scalar_one() == 0
+        await repo.release_llm_permit(run_id)
+        assert await repo.acquire_llm_permit(
+            run_id=uuid.uuid4(), max_per_minute=1, max_concurrent=1, lease_seconds=60
+        )
+    async with tenant_scoped(factory, a) as (_, repo):
+        assert not await repo.acquire_llm_permit(
+            run_id=uuid.uuid4(), max_per_minute=1, max_concurrent=1, lease_seconds=60
+        )
 
 
 async def test_epoch_acquisition_and_session_fence_with_forced_rls(

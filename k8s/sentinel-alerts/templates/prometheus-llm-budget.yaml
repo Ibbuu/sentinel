@@ -1,0 +1,44 @@
+{{- if .Values.llmBudget.enabled }}
+apiVersion: monitoring.coreos.com/v1
+kind: PrometheusRule
+metadata:
+  name: {{ printf "%s-sentinel-llm-budget" (.Release.Name | trunc 42 | trimSuffix "-") }}
+  labels:
+    {{- toYaml .Values.ruleLabels | nindent 4 }}
+spec:
+  groups:
+    - name: {{ .Release.Name }}.sentinel.llm-budget
+      rules:
+        - alert: SentinelLLMBudgetSnapshotMissing
+          expr: |
+            (count((sentinel_llm_budget_enabled{job={{ .Values.job | quote }},namespace={{ .Values.targetNamespace | quote }}} == 1) and on(job, namespace, instance) ((time() - sentinel_llm_budget_snapshot_timestamp_seconds{job={{ .Values.job | quote }},namespace={{ .Values.targetNamespace | quote }}}) < {{ .Values.llmBudget.snapshotMaxAge }})) or vector(0)) < 1
+          for: {{ .Values.pending | quote }}
+          labels:
+            {{- include "sentinel-alerts.labels" . | nindent 12 }}
+          annotations:
+            summary: "Sentinel LLM budget snapshot is unavailable or stale"
+        - alert: SentinelLLMBudgetWarning
+          expr: |
+            (sentinel_llm_budget_warning{job={{ .Values.job | quote }},namespace={{ .Values.targetNamespace | quote }}} == 1) and on(job, namespace, instance) (sentinel_llm_budget_enabled{job={{ .Values.job | quote }},namespace={{ .Values.targetNamespace | quote }}} == 1) and on(job, namespace, instance) ((time() - sentinel_llm_budget_snapshot_timestamp_seconds{job={{ .Values.job | quote }},namespace={{ .Values.targetNamespace | quote }}}) < {{ .Values.llmBudget.snapshotMaxAge }})
+          for: {{ .Values.pending | quote }}
+          labels:
+            {{- include "sentinel-alerts.labels" . | nindent 12 }}
+          annotations:
+            summary: "Sentinel observed LLM usage reached a configured warning threshold"
+        - alert: SentinelLLMUsageUncertain
+          expr: |
+            (sentinel_llm_usage_uncertain_calls{job={{ .Values.job | quote }},namespace={{ .Values.targetNamespace | quote }}} > 0) and on(job, namespace, instance) (sentinel_llm_budget_enabled{job={{ .Values.job | quote }},namespace={{ .Values.targetNamespace | quote }}} == 1) and on(job, namespace, instance) ((time() - sentinel_llm_budget_snapshot_timestamp_seconds{job={{ .Values.job | quote }},namespace={{ .Values.targetNamespace | quote }}}) < {{ .Values.llmBudget.snapshotMaxAge }})
+          for: {{ .Values.pending | quote }}
+          labels:
+            {{- include "sentinel-alerts.labels" . | nindent 12 }}
+          annotations:
+            summary: "Sentinel LLM usage contains pending, unknown, or unpriced calls"
+        - alert: SentinelLLMAccountingFailures
+          expr: |
+            sum(increase(sentinel_llm_accounting_failures_total{job={{ .Values.job | quote }},namespace={{ .Values.targetNamespace | quote }}}[{{ .Values.window }}])) >= {{ .Values.llmBudget.accountingFailures }}
+          for: {{ .Values.pending | quote }}
+          labels:
+            {{- include "sentinel-alerts.labels" . | nindent 12 }}
+          annotations:
+            summary: "Sentinel LLM accounting operations failed"
+{{- end }}

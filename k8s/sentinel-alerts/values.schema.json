@@ -1,0 +1,59 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "type": "object",
+  "properties": {
+    "job": {"type": "string", "minLength": 1, "pattern": "^\\S(.*\\S)?$"},
+    "targetNamespace": {"type": "string", "minLength": 1, "maxLength": 63, "pattern": "^[a-z0-9]([-a-z0-9]*[a-z0-9])?$"},
+    "ruleLabels": {"type": "object", "minProperties": 1, "additionalProperties": {"type": "string", "minLength": 1}},
+    "severity": {"type": "string", "minLength": 1, "maxLength": 63, "pattern": "^[a-zA-Z0-9]([a-zA-Z0-9_.-]*[a-zA-Z0-9])?$"},
+    "window": {"type": "string", "pattern": "^[1-9][0-9]*(ms|s|m|h|d|w)$"},
+    "pending": {"type": "string", "pattern": "^[1-9][0-9]*(ms|s|m|h|d|w)$"},
+    "expectedTargets": {"type": "integer", "minimum": 1},
+    "graphFailures": {"type": "integer", "minimum": 1},
+    "relayFailures": {"type": "integer", "minimum": 1},
+    "deadLetters": {"type": "integer", "minimum": 1},
+    "leadershipFailures": {"type": "integer", "minimum": 1},
+    "traceExportFailures": {"type": "integer", "minimum": 1},
+    "traceDropped": {"type": "integer", "minimum": 1},
+    "llmBudget": {
+      "type": "object",
+      "properties": {
+        "enabled": {"type": "boolean"},
+        "snapshotMaxAge": {"type": "integer", "minimum": 30},
+        "accountingFailures": {"type": "integer", "minimum": 1}
+      },
+      "required": ["enabled", "snapshotMaxAge", "accountingFailures"]
+    },
+    "slo": {
+      "type": "object",
+      "properties": {
+        "enabled": {"type": "boolean"},
+        "graphWindow": {"type": "string"},
+        "graphTarget": {"type": "string"},
+        "graphMinimum": {"type": "integer"},
+        "probeJob": {"type": "string"},
+        "probeInstance": {"type": "string"},
+        "probeWindow": {"type": "string"},
+        "probeTarget": {"type": "string"},
+        "probeMinimumSamples": {"type": "integer"}
+      },
+      "required": ["enabled", "graphWindow", "graphTarget", "graphMinimum", "probeJob", "probeInstance", "probeWindow", "probeTarget", "probeMinimumSamples"],
+      "allOf": [{
+        "if": {"properties": {"enabled": {"const": true}}},
+        "then": {
+          "properties": {
+            "graphWindow": {"pattern": "^[1-9][0-9]*(ms|s|m|h|d|w)$"},
+            "graphTarget": {"pattern": "^(0\\.[0-9]*[1-9][0-9]*|1(\\.0+)?)$"},
+            "graphMinimum": {"minimum": 1},
+            "probeJob": {"minLength": 1, "pattern": "^\\S(.*\\S)?$"},
+            "probeInstance": {"minLength": 1, "pattern": "^\\S(.*\\S)?$"},
+            "probeWindow": {"pattern": "^[1-9][0-9]*(ms|s|m|h|d|w)$"},
+            "probeTarget": {"pattern": "^(0\\.[0-9]*[1-9][0-9]*|1(\\.0+)?)$"},
+            "probeMinimumSamples": {"minimum": 1}
+          }
+        }
+      }]
+    }
+  },
+  "required": ["job", "targetNamespace", "ruleLabels", "severity", "window", "pending", "expectedTargets", "graphFailures", "relayFailures", "deadLetters", "leadershipFailures", "traceExportFailures", "traceDropped", "llmBudget", "slo"]
+}

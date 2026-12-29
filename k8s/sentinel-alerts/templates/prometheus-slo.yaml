@@ -1,0 +1,78 @@
+{{- if .Values.slo.enabled }}
+{{- $probe := printf "probe_success{job=%s,instance=%s}" (.Values.slo.probeJob | quote) (.Values.slo.probeInstance | quote) }}
+{{- $probeSamples := printf "count_over_time(%s[%s])" $probe .Values.slo.probeWindow }}
+{{- $probeMean := printf "avg_over_time(%s[%s])" $probe .Values.slo.probeWindow }}
+{{- $probeMin := printf "min_over_time(%s[%s])" $probe .Values.slo.probeWindow }}
+{{- $probeMax := printf "max_over_time(%s[%s])" $probe .Values.slo.probeWindow }}
+apiVersion: monitoring.coreos.com/v1
+kind: PrometheusRule
+metadata:
+  name: {{ printf "%s-slo" (.Release.Name | trunc 58 | trimSuffix "-") }}
+  labels:
+    {{- toYaml .Values.ruleLabels | nindent 4 }}
+spec:
+  groups:
+    - name: {{ .Release.Name }}.sentinel.slo
+      rules:
+        - record: sentinel:slo_graph_execution:success_ratio
+          expr: |
+            (sum(increase(sentinel_graph_run_duration_seconds_count{job={{ .Values.job | quote }},namespace={{ .Values.targetNamespace | quote }},outcome="completed"}[{{ .Values.slo.graphWindow }}]))
+              / sum(increase(sentinel_graph_run_duration_seconds_count{job={{ .Values.job | quote }},namespace={{ .Values.targetNamespace | quote }},outcome=~"completed|failed"}[{{ .Values.slo.graphWindow }}])))
+            and on()
+            (sum(increase(sentinel_graph_run_duration_seconds_count{job={{ .Values.job | quote }},namespace={{ .Values.targetNamespace | quote }},outcome=~"completed|failed"}[{{ .Values.slo.graphWindow }}])) >= {{ .Values.slo.graphMinimum }})
+          labels:
+            sentinel_namespace: {{ .Values.targetNamespace | quote }}
+            sentinel_scrape_job: {{ .Values.job | quote }}
+        - record: sentinel:slo_api_probe:success_ratio
+          expr: |
+            (sum({{ $probeMean }})
+              and on()
+              (count({{ $probeSamples }}) == 1))
+            and on()
+            (sum({{ $probeSamples }}) >= {{ .Values.slo.probeMinimumSamples }})
+            and on()
+            (count({{ $probe }}) == 1)
+            and on()
+            (min({{ $probeMin }}) >= 0)
+            and on()
+            (max({{ $probeMax }}) <= 1)
+            and on()
+            ((count({{ $probeMean }} != {{ $probeMean }}) or vector(0)) == 0)
+          labels:
+            sentinel_namespace: {{ .Values.targetNamespace | quote }}
+            sentinel_scrape_job: {{ .Values.job | quote }}
+        - alert: SentinelGraphReliabilitySLOViolation
+          expr: |
+            sentinel:slo_graph_execution:success_ratio{sentinel_namespace={{ .Values.targetNamespace | quote }},sentinel_scrape_job={{ .Values.job | quote }}} < {{ .Values.slo.graphTarget }}
+          for: {{ .Values.pending | quote }}
+          labels:
+            {{- include "sentinel-alerts.labels" . | nindent 12 }}
+          annotations:
+            summary: "Sentinel graph execution reliability is below the configured objective"
+        - alert: SentinelAPIAvailabilitySLOViolation
+          expr: |
+            sentinel:slo_api_probe:success_ratio{sentinel_namespace={{ .Values.targetNamespace | quote }},sentinel_scrape_job={{ .Values.job | quote }}} < {{ .Values.slo.probeTarget }}
+          for: {{ .Values.pending | quote }}
+          labels:
+            {{- include "sentinel-alerts.labels" . | nindent 12 }}
+          annotations:
+            summary: "Sentinel independently probed API availability is below the configured objective"
+        - alert: SentinelSLOProbeDataInvalid
+          expr: |
+            ((sum({{ $probeSamples }}) or vector(0)) < {{ .Values.slo.probeMinimumSamples }})
+            or
+            ((count({{ $probeSamples }}) or vector(0)) != 1)
+            or
+            ((count({{ $probe }}) or vector(0)) != 1)
+            or
+            (min({{ $probeMin }}) < 0)
+            or
+            (max({{ $probeMax }}) > 1)
+            or
+            (count({{ $probeMean }} != {{ $probeMean }}) > 0)
+          for: {{ .Values.pending | quote }}
+          labels:
+            {{- include "sentinel-alerts.labels" . | nindent 12 }}
+          annotations:
+            summary: "Sentinel API SLO probe data is missing, insufficient, ambiguous, or invalid"
+{{- end }}

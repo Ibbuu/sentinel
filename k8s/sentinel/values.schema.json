@@ -23,9 +23,10 @@
         "llm": {"$ref": "#/definitions/requiredSecret"},
         "alertWebhook": {"$ref": "#/definitions/optionalSecret"},
         "slackWebhook": {"$ref": "#/definitions/optionalSecret"},
-        "metrics": {"$ref": "#/definitions/optionalSecret"}
+        "metrics": {"$ref": "#/definitions/optionalSecret"},
+        "tracing": {"$ref": "#/definitions/optionalSecret"}
       },
-      "required": ["database", "llm", "alertWebhook", "slackWebhook", "metrics"]
+      "required": ["database", "llm", "alertWebhook", "slackWebhook", "metrics", "tracing"]
     },
     "config": {
       "type": "object",
@@ -35,6 +36,43 @@
         "s3Bucket": {"type": "string", "minLength": 1},
         "awsRegion": {"type": "string", "minLength": 1},
         "llmProvider": {"enum": ["anthropic", "openai"]},
+        "anthropicModel": {"type": "string", "minLength": 1},
+        "openaiModel": {"type": "string", "minLength": 1},
+        "llmBudget": {
+          "type": "object",
+          "properties": {
+            "enabled": {"type": "boolean"},
+            "monthlyTokenLimit": {"type": "string"},
+            "monthlyUsdLimit": {"type": "string"},
+            "warningFraction": {"type": "string"},
+            "inputPrice": {"type": "string"},
+            "outputPrice": {"type": "string"},
+            "cacheReadPrice": {"type": "string"},
+            "cacheCreationPrice": {"type": "string"}
+          },
+          "required": ["enabled", "monthlyTokenLimit", "monthlyUsdLimit", "warningFraction", "inputPrice", "outputPrice", "cacheReadPrice", "cacheCreationPrice"],
+          "allOf": [{
+            "if": {"properties": {"enabled": {"const": true}}},
+            "then": {"properties": {
+              "monthlyTokenLimit": {"pattern": "^[1-9][0-9]{0,18}$"},
+              "monthlyUsdLimit": {"pattern": "^[0-9]+(\\.[0-9]+)?$"},
+              "warningFraction": {"pattern": "^(0\\.[0-9]*[1-9][0-9]*|1(\\.0+)?)$"},
+              "inputPrice": {"pattern": "^[0-9]+(\\.[0-9]{1,12})?$"},
+              "outputPrice": {"pattern": "^[0-9]+(\\.[0-9]{1,12})?$"},
+              "cacheReadPrice": {"pattern": "^([0-9]+(\\.[0-9]{1,12})?)?$"},
+              "cacheCreationPrice": {"pattern": "^([0-9]+(\\.[0-9]{1,12})?)?$"}
+            }}
+          }]
+        },
+        "tracing": {
+          "type": "object",
+          "properties": {
+            "endpoint": {"type": "string"},
+            "project": {"type": "string"},
+            "samplingRate": {"type": "string"}
+          },
+          "required": ["endpoint", "project", "samplingRate"]
+        },
         "k8sMcpReadonlyUrl": {"type": "string", "minLength": 1},
         "k8sMcpWriteUrl": {"type": "string", "minLength": 1},
         "oidc": {
@@ -50,7 +88,7 @@
           "required": ["issuer", "audience", "groupsClaim", "adminGroups", "operatorGroups", "viewerGroups"]
         }
       },
-      "required": ["tenantId", "tenantName", "s3Bucket", "awsRegion", "llmProvider", "oidc", "k8sMcpReadonlyUrl", "k8sMcpWriteUrl"]
+      "required": ["tenantId", "tenantName", "s3Bucket", "awsRegion", "llmProvider", "tracing", "oidc", "k8sMcpReadonlyUrl", "k8sMcpWriteUrl"]
     }
   },
   "definitions": {

@@ -519,8 +519,9 @@ def test_cli_requires_explicit_attestations() -> None:
         parse_args([])
 
 
+@pytest.mark.parametrize("tracing_enabled", [False, True])
 def test_preflight_renders_real_helm_chart(
-    options: Options, monkeypatch: pytest.MonkeyPatch
+    options: Options, monkeypatch: pytest.MonkeyPatch, tracing_enabled: bool
 ) -> None:
     helm = shutil.which(os.environ.get("SENTINEL_HELM", "helm"))
     if helm is None:
@@ -539,9 +540,22 @@ def test_preflight_renders_real_helm_chart(
             },
         },
     }
+    if tracing_enabled:
+        values["secrets"]["tracing"] = {"name": "tracing"}
+        values["config"]["tracing"] = {
+            "endpoint": "https://tracing.example",
+            "project": "sentinel",
+            "samplingRate": "0.5",
+        }
     options.values.write_text(yaml.safe_dump(values))
     chart = Path(__file__).resolve().parents[4] / "k8s" / "sentinel"
-    upgrade = Upgrade(replace(options, chart=chart), FakeKube())  # type: ignore[arg-type]
+    kube = FakeKube()
+    if tracing_enabled:
+        kube.secrets["tracing"] = {
+            "metadata": {"name": "tracing", "uid": "tracing", "resourceVersion": "1"},
+            "data": {"api-key": "not-printed"},
+        }
+    upgrade = Upgrade(replace(options, chart=chart), kube)  # type: ignore[arg-type]
 
     def run(args: list[str], *, stdin: str | None = None) -> str:
         if args[0] == "kubectl":
@@ -552,6 +566,13 @@ def test_preflight_renders_real_helm_chart(
         upgrade.preflight()
     assert upgrade.service_account == "default"
     assert upgrade.image_pull_policy == "IfNotPresent"
+    if tracing_enabled:
+        del kube.secrets["tracing"]
+        with (
+            patch("sentinel.maintenance.upgrade._run", side_effect=run),
+            pytest.raises(UpgradeError, match="Secret tracing"),
+        ):
+            upgrade.preflight()
 
 
 @pytest.mark.parametrize("job_status", ["Complete", "Failed"])

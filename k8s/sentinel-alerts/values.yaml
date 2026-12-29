@@ -1,0 +1,31 @@
+# Supply all values when installing. The job and namespace must uniquely
+# select the independently secured per-pod Sentinel scrape targets.
+job: ""
+targetNamespace: ""
+ruleLabels: {}
+severity: ""
+window: ""
+pending: ""
+expectedTargets: 0
+graphFailures: 0
+relayFailures: 0
+deadLetters: 0
+leadershipFailures: 0
+traceExportFailures: 0
+traceDropped: 0
+llmBudget:
+  enabled: false
+  snapshotMaxAge: 120
+  accountingFailures: 1
+
+# SLOs are separately opt-in and require explicit objectives and coverage.
+slo:
+  enabled: false
+  graphWindow: ""
+  graphTarget: ""
+  graphMinimum: 0
+  probeJob: ""
+  probeInstance: ""
+  probeWindow: ""
+  probeTarget: ""
+  probeMinimumSamples: 0

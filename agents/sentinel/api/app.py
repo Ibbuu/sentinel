@@ -16,7 +16,15 @@ from fastapi.responses import JSONResponse, Response
 
 from sentinel.api.auth import OidcValidator
 from sentinel.api.dependencies import alert_webhook_auth, require_viewer
-from sentinel.api.routes import alerts, approvals, health, identity, incidents, write_gate
+from sentinel.api.routes import (
+    alerts,
+    approvals,
+    health,
+    identity,
+    incidents,
+    llm_usage,
+    write_gate,
+)
 from sentinel.api.runtime import IncidentRuntime, build_runtime
 from sentinel.config import Settings, get_settings
 from sentinel.metrics import METRICS_CONTENT_TYPE
@@ -87,4 +95,5 @@ def create_app(
     app.include_router(incidents.router, prefix="/v1", dependencies=viewer_auth)
     app.include_router(approvals.router, prefix="/v1", dependencies=viewer_auth)
     app.include_router(write_gate.router, prefix="/v1", dependencies=viewer_auth)
+    app.include_router(llm_usage.router, prefix="/v1", dependencies=viewer_auth)
     return app

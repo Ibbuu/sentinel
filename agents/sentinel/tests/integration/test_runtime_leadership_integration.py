@@ -3,6 +3,7 @@
 import asyncio
 import multiprocessing
 import sys
+from datetime import UTC, datetime
 from unittest.mock import patch
 from uuid import uuid4
 
@@ -13,6 +14,8 @@ from sqlalchemy.ext.asyncio import AsyncEngine
 
 from sentinel.api.app import create_app
 from sentinel.config import Settings
+from sentinel.db.engine import create_session_factory
+from sentinel.db.models import LeadershipEpoch
 from sentinel.db.repository import tenant_scoped
 from sentinel.ha.fencing import StaleLeadership
 from sentinel.tenancy import DEFAULT_TENANT_ID
@@ -226,6 +229,7 @@ async def test_active_runtime_rejects_mismatched_deployment_identity(
             pytest.fail("mismatched tenant must not start")
 
 
+@pytest.mark.parametrize("accounting_enabled", [False, True])
 async def test_active_runtime_recommends_with_fenced_checkpoints(
     postgres_url: str,
     migrated_async_engine: AsyncEngine,
@@ -233,8 +237,13 @@ async def test_active_runtime_recommends_with_fenced_checkpoints(
     make_chat_model,
     make_k8s_client,
     fake_archiver,
+    accounting_enabled: bool,
 ) -> None:
-    model = make_chat_model(_model_responses())
+    responses = _model_responses()
+    if accounting_enabled:
+        for message in responses:
+            message.usage_metadata = {"input_tokens": 10, "output_tokens": 2, "total_tokens": 12}
+    model = make_chat_model(responses)
     monkeypatch.setattr("sentinel.llm.build_chat_model", lambda settings: model)
     monkeypatch.setattr(
         "sentinel.mcp.kubernetes.KubernetesMCPClient",
@@ -245,8 +254,20 @@ async def test_active_runtime_recommends_with_fenced_checkpoints(
     monkeypatch.setattr(
         "sentinel.events.retention.S3Archiver", lambda *args, **kwargs: fake_archiver
     )
+    budget = (
+        {
+            "llm_budget_enabled": True,
+            "llm_monthly_token_limit": 1,
+            "llm_monthly_usd_limit": "10",
+            "llm_warning_fraction": "0.8",
+            "llm_input_price": "1",
+            "llm_output_price": "2",
+        }
+        if accounting_enabled
+        else {}
+    )
     settings = Settings(
-        database_url=postgres_url, s3_bucket="test", alert_webhook_token=_WEBHOOK_TOKEN
+        database_url=postgres_url, s3_bucket="test", alert_webhook_token=_WEBHOOK_TOKEN, **budget
     )  # type: ignore[call-arg]
     app = create_app(settings=settings)
     app.state.oidc_validator = _test_validator()
@@ -273,6 +294,46 @@ async def test_active_runtime_recommends_with_fenced_checkpoints(
         incident = (await client.get(f"/v1/incidents/{incident_id}", headers=operator)).json()
         assert incident["incident"]["status"] == "escalated"
         assert incident["remediations"] == []
+        usage = await client.get("/v1/llm-usage", headers=operator)
+        if accounting_enabled:
+            assert usage.status_code == 200
+            assert usage.json()["completed_calls"] == 5
+            assert usage.json()["pending_calls"] == 0
+            assert usage.json()["token_warning"] is True
+        else:
+            assert usage.status_code == 404
+
+
+async def test_leader_activation_recovers_interrupted_model_calls(
+    postgres_url: str,
+    migrated_async_engine: AsyncEngine,
+    monkeypatch: pytest.MonkeyPatch,
+    make_chat_model,
+) -> None:
+    factory = create_session_factory(migrated_async_engine)
+    async with tenant_scoped(factory, DEFAULT_TENANT_ID) as (session, repo):
+        session.add(LeadershipEpoch(tenant_id=DEFAULT_TENANT_ID, epoch=1))
+        await repo.start_llm_usage(
+            run_id=uuid4(), epoch=1, provider="test", model="model", prices=None
+        )
+    monkeypatch.setattr("sentinel.llm.build_chat_model", lambda settings: make_chat_model([]))
+    settings = Settings(
+        database_url=postgres_url,
+        s3_bucket="test",
+        llm_budget_enabled=True,
+        llm_monthly_token_limit=100,
+        llm_monthly_usd_limit="10",
+        llm_warning_fraction="0.8",
+        llm_input_price="1",
+        llm_output_price="2",
+    )
+    app = create_app(settings=settings)
+    async with app.router.lifespan_context(app):
+        await _wait_until(lambda: app.state.runtime.serving)
+        async with tenant_scoped(factory, DEFAULT_TENANT_ID) as (_, repo):
+            snapshot = await repo.monthly_llm_usage(datetime.now(UTC))
+        assert snapshot.pending_calls == 0
+        assert snapshot.unknown_calls == 1
 
 
 async def test_failed_acquisition_pause_never_enables_admission(

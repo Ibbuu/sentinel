@@ -130,7 +130,7 @@ guaranteed to be JSON. Logs can contain diagnostic details: restrict access
 and apply the deployment's retention policy. This is not yet a metrics,
 alerting, or production tracing solution.
 
-### Experimental per-pod metrics
+### Experimental per-pod metrics and self-alerts
 
 Metrics are disabled by default. To enable them, provision a Secret containing
 a randomly generated bearer token of at least 32 characters and set
@@ -143,16 +143,166 @@ unready standby.
 it in transit. Do not enable remote scraping unless the deployment separately
 provides authenticated encrypted transport (for example, a verified mTLS
 mesh), restricts pod traffic to authorized scrapers, and protects and rotates
-the Secret. The chart does not configure or verify those controls and does not
-install a PodMonitor or alert rules.
+the Secret. The runtime chart does not configure or verify those controls and
+does not install a PodMonitor.
 
-Signals cover active-leader admission, background graph failures, detected
-leadership loss/session failures, relay transaction failures, and committed
-delivery outcomes. They have no incident, tenant, or resource labels; counters
-are process-local and reset on restart. They do not measure queue depth or
-historical totals, and are not an SLO, an audit trail, or proof of recovery.
-Production scraping, alert thresholds, tracing, and deployed validation remain
+Signals cover active-leader admission, background graph execution and failures,
+detected leadership loss/session failures, relay transaction failures, and
+committed delivery outcomes. Graph run metrics count execution started by the
+process, active runs, and durations by completed, failed, or cancelled outcome;
+duration includes failure handling. A completed graph invocation may have
+paused for human input and does not mean an incident was resolved. Tasks
+cancelled before they start are not counted. Metrics have no incident, tenant,
+or resource labels; they are process-local and reset on restart. They do not
+measure queue depth or historical totals, and are not an SLO, an audit trail,
+or proof of recovery.
+
+The separate [`k8s/sentinel-alerts`](k8s/sentinel-alerts) chart optionally
+renders Prometheus Operator rules without changing the runtime chart or its
+maintenance protocol. It does not configure scraping, install a monitoring
+stack, or define an Alertmanager receiver. Route the alerts through an
+independently operated Alertmanager, not back into Sentinel.
+
+Installing that chart requires explicit values for `job`, `targetNamespace`,
+`ruleLabels`, `severity`, `window`, `pending`, `expectedTargets`,
+`graphFailures`, `relayFailures`, `deadLetters`, `leadershipFailures`,
+`traceExportFailures`, and `traceDropped`.
+`ruleLabels` must match the Prometheus Operator's rule selector. The `job` and
+`namespace` labels must uniquely select this deployment's direct per-pod
+scrapes, including the unready standby; each pod must be scraped once. Verify
+the actual labels and encrypted transport before enabling the rules.
+`window` and `pending` accept a positive integer followed by one of `ms`, `s`,
+`m`, `h`, `d`, or `w`. The six failure values are minimum counts in that
+window; choose all counts, durations, severity, and expected target count for
+the deployment. Pending applies to every rule, so a failure threshold must
+remain met throughout that period. These are operator choices, not SLO targets.
+
+The rules detect insufficient successful scrapes, no observed leader, multiple
+observed leaders, graph failures, relay failures, dead letters, leadership
+session failures, and trace export failures or drops. Missing leader data also
+fires the no-leader rule; a scrape
+or monitoring failure is not proof of leadership loss. Counters are
+process-local: restarts, insufficient samples, scrape gaps, short-lived
+processes, and Prometheus `increase` extrapolation can hide or approximate
+events. Rules continue to evaluate during planned stops and upgrades; operators
+must manage maintenance silences independently. A failed Prometheus or
+Alertmanager cannot reliably alert on itself. Independently validate collection,
+routing, monitoring-system health, and alert delivery before relying on them.
+Production scraping, alert thresholds, SLOs, and deployed validation remain
 open.
+
+#### Experimental SLO rules
+
+The alert chart also has separately opt-in SLO rules (`slo.enabled: true`).
+Operators must supply `slo.graphWindow`, `slo.graphTarget`,
+`slo.graphMinimum`, `slo.probeJob`, `slo.probeInstance`, `slo.probeWindow`,
+`slo.probeTarget`, and `slo.probeMinimumSamples`. Targets are decimal fractions
+greater than 0 and at most 1, not percentages. Windows use the duration format
+above; SLO alerts use the chart's configured `pending` and `severity`. There
+are no default objectives.
+
+The graph SLI is estimated completed invocations divided by completed plus
+failed invocations in the window. Cancelled invocations are excluded and remain
+visible separately. This measures graph execution, not incident resolution.
+Prometheus `increase` can extrapolate fractional counts; the ratio is emitted
+only when the estimated denominator reaches `slo.graphMinimum`. Low traffic
+or missing graph data produces no ratio, not a success or a breach; monitor
+scrape health separately.
+
+The availability SLI averages `probe_success` samples in the probe window.
+Configure an independent blackbox probe through the external customer-facing
+route, with a meaningful success criterion (for example the active API's
+`/readyz`); the chart does not install or configure the probe. The supplied
+probe job and instance must uniquely select **one** time series, and that
+series must be the standard binary 0/1 `probe_success`. A missing, stale,
+ambiguous, NaN, out-of-range, or insufficiently sampled probe suppresses the
+ratio and raises `SentinelSLOProbeDataInvalid` after the configured pending
+period. Changes in probe labels within the window may temporarily make the
+series ambiguous.
+
+`slo.probeMinimumSamples` is a coverage floor, not a substitute for validating
+the probe interval. Prometheus weights samples equally and excludes missing
+intervals; a floor below the expected number of scrapes can overstate
+availability. Staleness and data-loss detection depend on Prometheus itself
+remaining healthy. These rolling-window rules are not a contractual uptime
+guarantee, do not implement error-budget burn-rate alerting, and have not been
+validated against a deployed monitoring stack. A readiness probe does not
+prove that authentication, alert ingestion, or incident handling succeeds.
+
+### Experimental LLM usage and budget warnings
+
+[ADR 0029](docs/adr/0029-estimated-llm-budget.md) describes the opt-in,
+warn-only accounting. Set `config.llmBudget.enabled: true`, then set the
+string values `monthlyTokenLimit`, `monthlyUsdLimit`, `warningFraction`,
+`inputPrice`, and `outputPrice`. Prices are USD per million tokens for the
+selected model; cache pricing can be supplied separately using `cacheReadPrice`
+and `cacheCreationPrice`. Set `config.llmProvider` and the corresponding
+`config.anthropicModel` or `config.openaiModel` to the model being used.
+`warningFraction` is greater than 0 and at most 1; warnings begin at the
+configured fraction of either monthly limit. Calls are **never blocked**.
+
+The authenticated viewer route `GET /v1/llm-usage` returns observed usage for
+the current UTC month, counts of pending, unknown, and unpriced calls, estimated
+USD, limits, and warning states. Calls are assigned to the month they started.
+Changing prices affects new calls only; each entry retains the prices in force
+at its start. Usage may be absent or unpriced if provider metadata is missing,
+inconsistent, unsupported, or lacks a configured cache price. A newly elected
+leader marks older pending calls unknown. The ledger contains metadata, not
+prompts or model responses, and has no automatic retention policy.
+
+Metrics are refreshed approximately every 15 seconds on the active leader.
+Set `llmBudget.enabled: true` in the **separate alert chart** to enable budget
+warning, uncertain usage, stale/missing snapshots, and accounting-failure
+alerts. Configure `llmBudget.snapshotMaxAge` in seconds and
+`llmBudget.accountingFailures` as an operator-chosen count in the chart's
+existing window; the standard pending period applies. These rules require the
+direct per-pod scrapes and independent Alertmanager described above. Pending
+model calls normally contribute to the uncertainty gauge until they finish.
+
+**Estimates are neither a spending cap nor an invoice.** SDK retries can hide
+billable attempts, interrupted calls and failed ledger writes can be
+unobservable, and configured prices can be wrong or outdated. A clean-looking
+snapshot cannot prove all usage was recorded; reconcile with provider billing.
+Scrape gaps or process restarts can hide accounting-failure counters, and
+missing/stale snapshots do not establish budget health. The chart and API do
+not configure provider budgets, enforce spend, or validate live alert delivery.
+Real-provider and deployed-environment tests remain outstanding.
+
+The database also contains preliminary tenant-isolated shared permit storage
+for future rate limiting. It is not connected to model calls: no request or
+concurrency limit is currently enforced, and no rate-limit alert is active.
+
+### Experimental metadata-only tracing
+
+[ADR 0027](docs/adr/0027-metadata-only-tracing.md) records the opt-in
+customer-managed LangSmith integration. Set `config.tracing.endpoint` to the
+verified customer-managed HTTPS API endpoint, `config.tracing.project` to a
+non-sensitive project name, `config.tracing.samplingRate` to an explicit value
+greater than 0 and at most 1, and `secrets.tracing.name` to an existing Secret
+containing the API key (default key: `api-key`). All four are required together.
+The deployment owner must verify endpoint ownership, certificate trust, access
+controls, retention, and network protections. The application cannot prove that
+an endpoint is customer-managed; its exporter does not use ambient proxies or
+follow redirects. It uses the Python Requests default certificate trust bundle;
+the chart does not yet configure a custom CA bundle or proxy.
+
+Sentinel disables automatic LangSmith tracing for production graph invocations
+and checkpoint reads, even if ambient LangSmith tracing variables are set.
+Instead it samples run summaries containing a synthetic run ID, fixed run
+name/type, configured project, timestamps, empty inputs, and a bounded outcome.
+The SDK sends the API key and protocol headers to authenticate requests.
+Incident identifiers, tenant IDs, prompts, tool results, graph outputs,
+exception text, and runtime environment metadata are not intentionally sent.
+Do not put sensitive data in the endpoint URL or project name.
+
+Trace export is best effort and must not interrupt incident handling. A bounded
+queue drops records if full; `sentinel_trace_records_dropped_total` counts
+queued records discarded on overflow or shutdown, and
+`sentinel_trace_export_failures_total` counts failed export attempts. Shutdown
+waits briefly for the queue; an in-flight request may have an unknown outcome.
+These summaries are not node-level traces or an audit record. Actual delivery,
+privacy, retention, and backend compatibility have not been verified against a
+deployed LangSmith instance, and full production tracing remains open.
 
 ### Runtime image (local build)
 

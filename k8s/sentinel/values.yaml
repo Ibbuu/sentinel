@@ -23,6 +23,9 @@ secrets:
   metrics:
     name: ""
     key: token
+  tracing:
+    name: ""
+    key: api-key
 
 config:
   # Existing installations retain the seeded identity. Fresh databases may
@@ -32,6 +35,21 @@ config:
   s3Bucket: ""
   awsRegion: us-east-1
   llmProvider: anthropic
+  anthropicModel: claude-sonnet-4-5
+  openaiModel: gpt-4o
+  llmBudget:
+    enabled: false
+    monthlyTokenLimit: ""
+    monthlyUsdLimit: ""
+    warningFraction: ""
+    inputPrice: ""
+    outputPrice: ""
+    cacheReadPrice: ""
+    cacheCreationPrice: ""
+  tracing:
+    endpoint: ""
+    project: ""
+    samplingRate: ""
   oidc:
     issuer: ""
     audience: ""

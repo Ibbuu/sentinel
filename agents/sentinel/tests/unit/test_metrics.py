@@ -50,6 +50,9 @@ async def test_metrics_require_token_and_are_available_on_standby() -> None:
     assert response.headers["cache-control"] == "no-store"
     assert "sentinel_leader 0.0" in response.text
     assert "sentinel_graph_run_failures_total 1.0" in response.text
+    assert "sentinel_graph_runs_started_total 0.0" in response.text
+    assert "sentinel_graph_runs_active 0.0" in response.text
+    assert 'sentinel_graph_run_duration_seconds_count{outcome="completed"} 0.0' in response.text
     assert 'sentinel_event_deliveries_total{outcome="retried"} 2.0' in response.text
     assert "scrape-secret-which-is-long-enough" not in response.text
 
@@ -96,6 +99,96 @@ async def test_failed_background_run_increments_counter() -> None:
     await runtime._guard(uuid4(), fail())
     assert runtime.metrics.graph_run_failures._value.get() == 1
     runtime._mark_failed.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("outcome", ["completed", "failed", "cancelled"])
+async def test_graph_run_lifecycle_metrics(outcome: str) -> None:
+    runtime = IncidentRuntime(
+        graph=MagicMock(),
+        session_factory=MagicMock(),
+        registry=SubscriberRegistry(),
+        tenant_id=uuid4(),
+        identity_labels=[],
+    )
+    runtime._mark_failed = AsyncMock()
+    entered = asyncio.Event()
+    release = asyncio.Event()
+
+    async def run() -> None:
+        entered.set()
+        await release.wait()
+        if outcome == "failed":
+            raise RuntimeError("graph failed")
+
+    task = asyncio.create_task(runtime._guard(uuid4(), run()))
+    try:
+        await entered.wait()
+        registry = runtime.metrics.registry
+        assert registry.get_sample_value("sentinel_graph_runs_started_total") == 1
+        assert registry.get_sample_value("sentinel_graph_runs_active") == 1
+        for label in ("completed", "failed", "cancelled"):
+            assert (
+                registry.get_sample_value(
+                    "sentinel_graph_run_duration_seconds_count", {"outcome": label}
+                )
+                == 0
+            )
+
+        if outcome == "cancelled":
+            task.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await task
+        else:
+            release.set()
+            await task
+
+        assert registry.get_sample_value("sentinel_graph_runs_active") == 0
+        for label in ("completed", "failed", "cancelled"):
+            assert registry.get_sample_value(
+                "sentinel_graph_run_duration_seconds_count", {"outcome": label}
+            ) == (1 if label == outcome else 0)
+        assert registry.get_sample_value("sentinel_graph_run_failures_total") == (
+            1 if outcome == "failed" else 0
+        )
+        assert runtime._mark_failed.await_count == (1 if outcome == "failed" else 0)
+    finally:
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
+
+
+@pytest.mark.asyncio
+async def test_graph_run_active_gauge_tracks_concurrent_runs() -> None:
+    runtime = IncidentRuntime(
+        graph=MagicMock(),
+        session_factory=MagicMock(),
+        registry=SubscriberRegistry(),
+        tenant_id=uuid4(),
+        identity_labels=[],
+    )
+    entered = [asyncio.Event(), asyncio.Event()]
+    release = [asyncio.Event(), asyncio.Event()]
+
+    async def run(index: int) -> None:
+        entered[index].set()
+        await release[index].wait()
+
+    tasks = [asyncio.create_task(runtime._guard(uuid4(), run(i))) for i in range(2)]
+    try:
+        await asyncio.gather(*(event.wait() for event in entered))
+        registry = runtime.metrics.registry
+        assert registry.get_sample_value("sentinel_graph_runs_active") == 2
+        release[0].set()
+        await tasks[0]
+        assert registry.get_sample_value("sentinel_graph_runs_active") == 1
+        release[1].set()
+        await tasks[1]
+        assert registry.get_sample_value("sentinel_graph_runs_active") == 0
+        assert registry.get_sample_value("sentinel_graph_runs_started_total") == 2
+    finally:
+        for task in tasks:
+            task.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
 
 
 @pytest.mark.asyncio

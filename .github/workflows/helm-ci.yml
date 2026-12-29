@@ -5,6 +5,7 @@ on:
     branches: [master]
     paths:
       - "k8s/sentinel/**"
+      - "k8s/sentinel-alerts/**"
       - "agents/sentinel/tests/unit/test_helm_chart.py"
       - "agents/sentinel/maintenance/upgrade.py"
       - "agents/sentinel/tests/unit/test_maintenance_upgrade.py"
@@ -12,6 +13,7 @@ on:
   pull_request:
     paths:
       - "k8s/sentinel/**"
+      - "k8s/sentinel-alerts/**"
       - "agents/sentinel/tests/unit/test_helm_chart.py"
       - "agents/sentinel/maintenance/upgrade.py"
       - "agents/sentinel/tests/unit/test_maintenance_upgrade.py"
@@ -32,6 +34,8 @@ jobs:
         run: pip install pytest PyYAML==6.0.2
       - name: Check chart rendering
         working-directory: agents
+        env:
+          SENTINEL_PROMTOOL_DOCKER: "1"
         run: |
           helm version --short
           python -m pytest sentinel/tests/unit/test_helm_chart.py sentinel/tests/unit/test_maintenance_upgrade.py -q

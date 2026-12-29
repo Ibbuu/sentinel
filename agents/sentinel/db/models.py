@@ -68,6 +68,49 @@ class LeadershipEpoch(TenantScoped, Base):
     epoch: Mapped[int] = mapped_column(BigInteger, nullable=False)
 
 
+class LLMUsage(TenantScoped, Base):
+    __tablename__ = "llm_usage"
+
+    tenant_id: Mapped[UUID] = mapped_column(Uuid, ForeignKey("tenants.id"), primary_key=True)
+    run_id: Mapped[UUID] = mapped_column(Uuid, primary_key=True)
+    epoch: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    provider: Mapped[str] = mapped_column(Text, nullable=False)
+    model: Mapped[str] = mapped_column(Text, nullable=False)
+    started_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now()
+    )
+    finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    status: Mapped[str] = mapped_column(Text, nullable=False)
+    unknown_reason: Mapped[str | None] = mapped_column(Text)
+    input_price: Mapped[Decimal | None] = mapped_column(Numeric)
+    output_price: Mapped[Decimal | None] = mapped_column(Numeric)
+    cache_read_price: Mapped[Decimal | None] = mapped_column(Numeric)
+    cache_creation_price: Mapped[Decimal | None] = mapped_column(Numeric)
+    input_tokens: Mapped[int | None] = mapped_column(BigInteger)
+    output_tokens: Mapped[int | None] = mapped_column(BigInteger)
+    total_tokens: Mapped[int | None] = mapped_column(BigInteger)
+    cache_read_tokens: Mapped[int | None] = mapped_column(BigInteger)
+    cache_creation_tokens: Mapped[int | None] = mapped_column(BigInteger)
+    unsupported_details: Mapped[bool | None] = mapped_column(Boolean)
+    estimated_cost_usd: Mapped[Decimal | None] = mapped_column(Numeric)
+
+
+class LLMRateLock(TenantScoped, Base):
+    __tablename__ = "llm_rate_locks"
+
+    tenant_id: Mapped[UUID] = mapped_column(Uuid, ForeignKey("tenants.id"), primary_key=True)
+
+
+class LLMRatePermit(TenantScoped, Base):
+    __tablename__ = "llm_rate_permits"
+
+    tenant_id: Mapped[UUID] = mapped_column(Uuid, ForeignKey("tenants.id"), primary_key=True)
+    run_id: Mapped[UUID] = mapped_column(Uuid, primary_key=True)
+    started_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    released_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
 class WriteGate(TenantScoped, Base):
     __tablename__ = "write_gates"
 

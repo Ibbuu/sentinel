@@ -179,6 +179,43 @@ async def test_full_incident_lifecycle_over_http(
         assert (await client.get("/v1/approvals")).json() == []
 
 
+async def test_llm_usage_requires_viewer_and_reports_observed_estimates(
+    session_factory: async_sessionmaker[AsyncSession],
+    make_chat_model: Callable[[Sequence[BaseMessage]], Any],
+    make_k8s_client: Callable[[Sequence[BaseTool]], Any],
+    fake_archiver: Any,
+) -> None:
+    async with _app_client(
+        session_factory, make_chat_model([]), make_k8s_client, fake_archiver
+    ) as (client, _runtime, app):
+        assert (await client.get("/v1/llm-usage")).status_code == 404
+        app.state.settings = Settings(
+            database_url="postgresql+psycopg://localhost/db",
+            s3_bucket="test",
+            llm_budget_enabled=True,
+            llm_monthly_token_limit=100,
+            llm_monthly_usd_limit="10",
+            llm_warning_fraction="0.8",
+            llm_input_price="1",
+            llm_output_price="2",
+        )
+        async with tenant_scoped(session_factory, DEFAULT_TENANT_ID) as (_, repo):
+            await repo.start_llm_usage(
+                run_id=uuid4(), epoch=1, provider="test", model="model", prices=None
+            )
+        assert (await client.get("/v1/llm-usage", headers={"Authorization": ""})).status_code == 401
+        assert (
+            await client.get("/v1/llm-usage", headers=_bearer(groups=["unrecognized"]))
+        ).status_code == 403
+        response = await client.get("/v1/llm-usage", headers=_bearer(groups=["sentinel-viewers"]))
+        assert response.status_code == 200
+        body = response.json()
+        assert body["pending_calls"] == 1
+        assert body["accounting_may_be_incomplete"] is True
+        assert body["token_warning"] is False
+        assert body["estimated_cost_usd"] == "0"
+
+
 async def test_duplicate_alert_is_deduped(
     session_factory: async_sessionmaker[AsyncSession],
     make_chat_model: Callable[[Sequence[BaseMessage]], Any],

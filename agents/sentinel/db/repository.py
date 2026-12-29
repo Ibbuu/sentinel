@@ -18,7 +18,7 @@ from decimal import Decimal
 from typing import Any
 from uuid import UUID
 
-from sqlalchemy import func, or_, select, text, update
+from sqlalchemy import delete, func, or_, select, text, update
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
@@ -27,6 +27,9 @@ from sentinel.db.models import (
     Evidence,
     Hypothesis,
     Incident,
+    LLMRateLock,
+    LLMRatePermit,
+    LLMUsage,
     ManualReport,
     ManualReportAttachment,
     Plan,
@@ -35,6 +38,7 @@ from sentinel.db.models import (
     WriteGate,
 )
 from sentinel.ha.token import LeadershipToken
+from sentinel.llm_usage import ModelPrices, MonthlyUsage, TokenUsage, price_usage
 
 #: Incident statuses that are terminal — an incident in one of these is done.
 _TERMINAL_INCIDENT_STATUSES = frozenset({"closed", "failed", "failed_awaiting_human", "rejected"})
@@ -42,6 +46,10 @@ _TERMINAL_INCIDENT_STATUSES = frozenset({"closed", "failed", "failed_awaiting_hu
 
 class WriteGateConflict(Exception):
     """A gate transition is unsafe in the current state."""
+
+
+class LLMUsageConflict(Exception):
+    """Accounting events disagree with an existing ledger entry."""
 
 
 class TenantScopedRepository:
@@ -61,6 +69,211 @@ class TenantScopedRepository:
     @property
     def tenant_id(self) -> UUID:
         return self._tenant_id
+
+    async def acquire_llm_permit(
+        self, *, run_id: UUID, max_per_minute: int, max_concurrent: int, lease_seconds: int
+    ) -> bool:
+        if max_per_minute < 1 or max_concurrent < 1 or lease_seconds < 1:
+            raise ValueError("model admission limits and lease must be positive")
+        await self._session.execute(
+            insert(LLMRateLock)
+            .values(tenant_id=self._tenant_id)
+            .on_conflict_do_nothing(index_elements=[LLMRateLock.tenant_id])
+        )
+        await self._session.execute(
+            select(LLMRateLock).where(LLMRateLock.tenant_id == self._tenant_id).with_for_update()
+        )
+        now = (await self._session.execute(select(func.clock_timestamp()))).scalar_one()
+        existing = await self._session.get(
+            LLMRatePermit, {"tenant_id": self._tenant_id, "run_id": run_id}
+        )
+        if existing is not None:
+            if existing.released_at is not None or existing.expires_at <= now:
+                raise ValueError("model call permit has already expired or been released")
+            return True
+        await self._session.execute(
+            delete(LLMRatePermit).where(
+                LLMRatePermit.tenant_id == self._tenant_id,
+                LLMRatePermit.started_at <= now - timedelta(minutes=1),
+                or_(LLMRatePermit.released_at.is_not(None), LLMRatePermit.expires_at <= now),
+            )
+        )
+        starts, active = (
+            await self._session.execute(
+                select(
+                    func.count().filter(LLMRatePermit.started_at > now - timedelta(minutes=1)),
+                    func.count().filter(
+                        LLMRatePermit.released_at.is_(None), LLMRatePermit.expires_at > now
+                    ),
+                ).where(LLMRatePermit.tenant_id == self._tenant_id)
+            )
+        ).one()
+        if starts >= max_per_minute or active >= max_concurrent:
+            return False
+        self._session.add(
+            LLMRatePermit(
+                tenant_id=self._tenant_id,
+                run_id=run_id,
+                started_at=now,
+                expires_at=now + timedelta(seconds=lease_seconds),
+            )
+        )
+        await self._session.flush()
+        return True
+
+    async def renew_llm_permit(self, run_id: UUID, *, lease_seconds: int) -> bool:
+        if lease_seconds < 1:
+            raise ValueError("model admission lease must be positive")
+        await self._session.execute(
+            select(LLMRateLock).where(LLMRateLock.tenant_id == self._tenant_id).with_for_update()
+        )
+        now = (await self._session.execute(select(func.clock_timestamp()))).scalar_one()
+        result = await self._session.execute(
+            update(LLMRatePermit)
+            .where(
+                LLMRatePermit.tenant_id == self._tenant_id,
+                LLMRatePermit.run_id == run_id,
+                LLMRatePermit.released_at.is_(None),
+                LLMRatePermit.expires_at > now,
+            )
+            .values(expires_at=now + timedelta(seconds=lease_seconds))
+            .returning(LLMRatePermit.run_id)
+        )
+        return result.scalar_one_or_none() is not None
+
+    async def release_llm_permit(self, run_id: UUID) -> None:
+        await self._session.execute(
+            update(LLMRatePermit)
+            .where(
+                LLMRatePermit.tenant_id == self._tenant_id,
+                LLMRatePermit.run_id == run_id,
+                LLMRatePermit.released_at.is_(None),
+            )
+            .values(released_at=func.clock_timestamp())
+        )
+
+    async def start_llm_usage(
+        self, *, run_id: UUID, epoch: int, provider: str, model: str, prices: ModelPrices | None
+    ) -> None:
+        values = {
+            "tenant_id": self._tenant_id,
+            "run_id": run_id,
+            "epoch": epoch,
+            "provider": provider,
+            "model": model,
+            "status": "pending",
+            "input_price": prices.input_per_million if prices else None,
+            "output_price": prices.output_per_million if prices else None,
+            "cache_read_price": prices.cache_read_per_million if prices else None,
+            "cache_creation_price": prices.cache_creation_per_million if prices else None,
+        }
+        await self._session.execute(
+            insert(LLMUsage)
+            .values(**values)
+            .on_conflict_do_nothing(index_elements=[LLMUsage.tenant_id, LLMUsage.run_id])
+        )
+        row = await self._llm_usage_for_update(run_id)
+        if any(getattr(row, key) != value for key, value in values.items() if key != "status"):
+            raise LLMUsageConflict("model call identity or price changed")
+        if row.status != "pending":
+            raise LLMUsageConflict("model call was already finalized")
+
+    async def _llm_usage_for_update(self, run_id: UUID) -> LLMUsage:
+        row = (
+            await self._session.execute(
+                select(LLMUsage)
+                .where(LLMUsage.tenant_id == self._tenant_id, LLMUsage.run_id == run_id)
+                .with_for_update()
+            )
+        ).scalar_one_or_none()
+        if row is None:
+            raise LLMUsageConflict("model call has no accounting start")
+        return row
+
+    async def complete_llm_usage(self, run_id: UUID, usage: TokenUsage) -> None:
+        row = await self._llm_usage_for_update(run_id)
+        prices = (
+            ModelPrices(
+                input_per_million=row.input_price,
+                output_per_million=row.output_price,
+                cache_read_per_million=row.cache_read_price,
+                cache_creation_per_million=row.cache_creation_price,
+            )
+            if row.input_price is not None and row.output_price is not None
+            else None
+        )
+        fields = {
+            "input_tokens": usage.input_tokens,
+            "output_tokens": usage.output_tokens,
+            "total_tokens": usage.total_tokens,
+            "cache_read_tokens": usage.cache_read,
+            "cache_creation_tokens": usage.cache_creation,
+            "unsupported_details": usage.unsupported_details,
+            "estimated_cost_usd": price_usage(usage, prices) if prices is not None else None,
+        }
+        if row.status == "completed":
+            if any(getattr(row, key) != value for key, value in fields.items()):
+                raise LLMUsageConflict("model call has conflicting usage")
+            return
+        if row.status != "pending":
+            raise LLMUsageConflict("model call already finalized as unknown")
+        for key, value in fields.items():
+            setattr(row, key, value)
+        row.status = "completed"
+        row.finished_at = datetime.now(UTC)
+        await self._session.flush()
+
+    async def mark_llm_usage_unknown(self, run_id: UUID, reason: str) -> None:
+        if reason not in {"missing_usage", "model_error", "leadership_lost", "interrupted"}:
+            raise ValueError("invalid unknown usage reason")
+        row = await self._llm_usage_for_update(run_id)
+        if row.status == "unknown" and row.unknown_reason == reason:
+            return
+        if row.status != "pending":
+            raise LLMUsageConflict("model call already finalized")
+        row.status = "unknown"
+        row.unknown_reason = reason
+        row.finished_at = datetime.now(UTC)
+        await self._session.flush()
+
+    async def recover_llm_usage(self, *, current_epoch: int) -> int:
+        result = await self._session.execute(
+            update(LLMUsage)
+            .where(
+                LLMUsage.tenant_id == self._tenant_id,
+                LLMUsage.status == "pending",
+                LLMUsage.epoch < current_epoch,
+            )
+            .values(status="unknown", unknown_reason="leadership_lost", finished_at=func.now())
+            .returning(LLMUsage.run_id)
+        )
+        return len(result.scalars().all())
+
+    async def monthly_llm_usage(self, when: datetime) -> MonthlyUsage:
+        if when.tzinfo is None or when.utcoffset() is None:
+            raise ValueError("monthly usage requires a timezone-aware datetime")
+        start = when.astimezone(UTC).replace(day=1, hour=0, minute=0, second=0, microsecond=0)
+        end = (start.replace(day=28) + timedelta(days=4)).replace(day=1)
+        row = (
+            await self._session.execute(
+                select(
+                    func.coalesce(func.sum(LLMUsage.input_tokens), 0),
+                    func.coalesce(func.sum(LLMUsage.output_tokens), 0),
+                    func.coalesce(func.sum(LLMUsage.estimated_cost_usd), 0),
+                    func.count().filter(LLMUsage.status == "completed"),
+                    func.count().filter(
+                        LLMUsage.status == "completed", LLMUsage.estimated_cost_usd.is_(None)
+                    ),
+                    func.count().filter(LLMUsage.status == "unknown"),
+                    func.count().filter(LLMUsage.status == "pending"),
+                ).where(
+                    LLMUsage.tenant_id == self._tenant_id,
+                    LLMUsage.started_at >= start,
+                    LLMUsage.started_at < end,
+                )
+            )
+        ).one()
+        return MonthlyUsage(start, end, int(row[0]), int(row[1]), Decimal(row[2]), *row[3:])
 
     async def read_write_gate(self) -> WriteGate | None:
         stmt = select(WriteGate).where(WriteGate.tenant_id == self._tenant_id)

@@ -12,11 +12,42 @@
 {{- if not (has .Values.config.llmProvider (list "anthropic" "openai")) -}}
 {{- fail "config.llmProvider must be anthropic or openai" -}}
 {{- end -}}
+{{- $budget := .Values.config.llmBudget -}}
+{{- if $budget.enabled -}}
+{{- if or (le (float64 $budget.monthlyUsdLimit) 0.0) (gt (float64 $budget.monthlyUsdLimit) 1000000000000.0) -}}
+{{- fail "config.llmBudget.monthlyUsdLimit must be greater than zero and at most 1000000000000" -}}
+{{- end -}}
+{{- if gt (float64 $budget.monthlyTokenLimit) 9000000000000000000.0 -}}
+{{- fail "config.llmBudget.monthlyTokenLimit exceeds the chart maximum" -}}
+{{- end -}}
+{{- range $price := list $budget.inputPrice $budget.outputPrice $budget.cacheReadPrice $budget.cacheCreationPrice -}}
+{{- if and $price (gt (float64 $price) 1000000000.0) -}}
+{{- fail "config.llmBudget prices must not exceed 1000000000" -}}
+{{- end -}}
+{{- end -}}
+{{- else if or $budget.monthlyTokenLimit $budget.monthlyUsdLimit $budget.warningFraction $budget.inputPrice $budget.outputPrice $budget.cacheReadPrice $budget.cacheCreationPrice -}}
+{{- fail "config.llmBudget values require enabled=true" -}}
+{{- end -}}
 {{- if not (regexMatch "^https://" (required "config.oidc.issuer is required" .Values.config.oidc.issuer)) -}}
 {{- fail "config.oidc.issuer must use HTTPS" -}}
 {{- end -}}
 {{- if not .Values.config.oidc.adminGroups -}}
 {{- fail "config.oidc.adminGroups must contain at least one group" -}}
+{{- end -}}
+{{- $trace := .Values.config.tracing -}}
+{{- if or $trace.endpoint $trace.project $trace.samplingRate .Values.secrets.tracing.name -}}
+{{- if not (regexMatch "^https://[^/@?#[:space:]]+(/[^?#[:space:]]*)?$" (required "config.tracing.endpoint is required" $trace.endpoint)) -}}
+{{- fail "config.tracing.endpoint must be HTTPS without credentials or a query" -}}
+{{- end -}}
+{{- if or (not $trace.project) (ne $trace.project (trim $trace.project)) -}}
+{{- fail "config.tracing.project must be nonempty without surrounding whitespace" -}}
+{{- end -}}
+{{- if not (regexMatch "^(0\\.[0-9]*[1-9][0-9]*|1(\\.0+)?)$" (required "config.tracing.samplingRate is required" $trace.samplingRate)) -}}
+{{- fail "config.tracing.samplingRate must be greater than zero and at most one" -}}
+{{- end -}}
+{{- if not .Values.secrets.tracing.name -}}
+{{- fail "secrets.tracing.name is required when tracing is configured" -}}
+{{- end -}}
 {{- end -}}
 apiVersion: apps/v1
 kind: Deployment
@@ -86,6 +117,32 @@ spec:
               value: {{ .Values.config.awsRegion | quote }}
             - name: SENTINEL_LLM_PROVIDER
               value: {{ .Values.config.llmProvider | quote }}
+            - name: SENTINEL_ANTHROPIC_MODEL
+              value: {{ .Values.config.anthropicModel | quote }}
+            - name: SENTINEL_OPENAI_MODEL
+              value: {{ .Values.config.openaiModel | quote }}
+            {{- if .Values.config.llmBudget.enabled }}
+            - name: SENTINEL_LLM_BUDGET_ENABLED
+              value: "true"
+            - name: SENTINEL_LLM_MONTHLY_TOKEN_LIMIT
+              value: {{ .Values.config.llmBudget.monthlyTokenLimit | quote }}
+            - name: SENTINEL_LLM_MONTHLY_USD_LIMIT
+              value: {{ .Values.config.llmBudget.monthlyUsdLimit | quote }}
+            - name: SENTINEL_LLM_WARNING_FRACTION
+              value: {{ .Values.config.llmBudget.warningFraction | quote }}
+            - name: SENTINEL_LLM_INPUT_PRICE
+              value: {{ .Values.config.llmBudget.inputPrice | quote }}
+            - name: SENTINEL_LLM_OUTPUT_PRICE
+              value: {{ .Values.config.llmBudget.outputPrice | quote }}
+            {{- if .Values.config.llmBudget.cacheReadPrice }}
+            - name: SENTINEL_LLM_CACHE_READ_PRICE
+              value: {{ .Values.config.llmBudget.cacheReadPrice | quote }}
+            {{- end }}
+            {{- if .Values.config.llmBudget.cacheCreationPrice }}
+            - name: SENTINEL_LLM_CACHE_CREATION_PRICE
+              value: {{ .Values.config.llmBudget.cacheCreationPrice | quote }}
+            {{- end }}
+            {{- end }}
             - name: SENTINEL_OIDC_ISSUER
               value: {{ .Values.config.oidc.issuer | quote }}
             - name: SENTINEL_OIDC_AUDIENCE
@@ -122,6 +179,19 @@ spec:
                 secretKeyRef:
                   name: {{ .Values.secrets.metrics.name | quote }}
                   key: {{ .Values.secrets.metrics.key | quote }}
+            {{- end }}
+            {{- if .Values.config.tracing.endpoint }}
+            - name: SENTINEL_TRACING_ENDPOINT
+              value: {{ .Values.config.tracing.endpoint | quote }}
+            - name: SENTINEL_TRACING_PROJECT
+              value: {{ .Values.config.tracing.project | quote }}
+            - name: SENTINEL_TRACING_SAMPLING_RATE
+              value: {{ .Values.config.tracing.samplingRate | quote }}
+            - name: SENTINEL_TRACING_API_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.secrets.tracing.name | quote }}
+                  key: {{ .Values.secrets.tracing.key | quote }}
             {{- end }}
           startupProbe:
             httpGet:
