@@ -3,6 +3,7 @@
 import os
 import shutil
 import subprocess
+import tempfile
 from pathlib import Path
 
 import pytest
@@ -455,30 +456,49 @@ def test_self_alerts_reject_incomplete_configuration(flag: str, value: str) -> N
 
 
 def run_promtool(tmp_path: Path, groups: list, tests: list) -> None:
-    (tmp_path / "rules.yml").write_text(yaml.safe_dump({"groups": groups}), encoding="utf-8")
-    (tmp_path / "cases.yml").write_text(
-        yaml.safe_dump({"rule_files": ["rules.yml"], "evaluation_interval": "1m", "tests": tests}),
-        encoding="utf-8",
+    image = (
+        "prom/prometheus@sha256:63805ebb8d2b3920190daf1cb14a60871b16fd38bed42b857a3182bc621f4996"
     )
-    run = subprocess.run(
-        [
-            "docker",
-            "run",
-            "--rm",
-            "--network=none",
-            "--mount",
-            f"type=bind,source={tmp_path},target=/work,readonly",
-            "--entrypoint=promtool",
-            "prom/prometheus@sha256:63805ebb8d2b3920190daf1cb14a60871b16fd38bed42b857a3182bc621f4996",
-            "test",
-            "rules",
-            "/work/cases.yml",
-        ],
+    pull = subprocess.run(
+        ["docker", "pull", "--quiet", image],
         capture_output=True,
         text=True,
         check=False,
     )
-    assert run.returncode == 0, run.stdout + run.stderr
+    assert pull.returncode == 0, pull.stdout + pull.stderr
+    with tempfile.TemporaryDirectory(prefix="sentinel-promtool-") as directory:
+        work = Path(directory)
+        work.chmod(0o755)
+        rules = work / "rules.yml"
+        cases = work / "cases.yml"
+        rules.write_text(yaml.safe_dump({"groups": groups}), encoding="utf-8")
+        cases.write_text(
+            yaml.safe_dump(
+                {"rule_files": ["rules.yml"], "evaluation_interval": "1m", "tests": tests}
+            ),
+            encoding="utf-8",
+        )
+        rules.chmod(0o644)
+        cases.chmod(0o644)
+        run = subprocess.run(
+            [
+                "docker",
+                "run",
+                "--rm",
+                "--network=none",
+                "--mount",
+                f"type=bind,source={work},target=/work,readonly",
+                "--entrypoint=promtool",
+                image,
+                "test",
+                "rules",
+                "/work/cases.yml",
+            ],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        assert run.returncode == 0, run.stdout + run.stderr
 
 
 @pytest.mark.skipif(

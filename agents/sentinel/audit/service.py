@@ -262,6 +262,6 @@ def create_collector_app(database: str, token: str) -> FastAPI:
 
 
 app = create_collector_app(
-    os.getenv("AUDIT_COLLECTOR_DATABASE", "/data/audit-collector.sqlite3"),
+    os.getenv("AUDIT_COLLECTOR_DATABASE", "/tmp/sentinel-audit-collector.sqlite3"),
     os.getenv("AUDIT_COLLECTOR_TOKEN", "local-only-audit-collector-token"),
 )
