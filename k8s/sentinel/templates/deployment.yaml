@@ -196,6 +196,19 @@ spec:
               value: {{ .Values.config.k8sMcpReadonlyUrl | quote }}
             - name: SENTINEL_K8S_MCP_WRITE_URL
               value: {{ .Values.config.k8sMcpWriteUrl | quote }}
+            {{- if .Values.config.audit.enabled }}
+            - name: SENTINEL_AUDIT_ENABLED
+              value: "true"
+            - name: SENTINEL_AUDIT_COLLECTOR_URL
+              value: {{ required "config.audit.collectorUrl is required when audit is enabled" .Values.config.audit.collectorUrl | quote }}
+            - name: SENTINEL_AUDIT_STREAM_ID
+              value: {{ required "config.audit.streamId is required when audit is enabled" .Values.config.audit.streamId | quote }}
+            - name: SENTINEL_AUDIT_COLLECTOR_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: {{ required "secrets.audit.name is required when audit is enabled" .Values.secrets.audit.name | quote }}
+                  key: {{ .Values.secrets.audit.key | quote }}
+            {{- end }}
             {{- if .Values.secrets.alertWebhook.name }}
             - name: SENTINEL_ALERT_WEBHOOK_TOKEN
               valueFrom:

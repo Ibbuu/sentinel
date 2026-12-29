@@ -33,6 +33,15 @@
       },
       "required": ["enabled", "stateFailures", "timeouts"]
     },
+    "audit": {
+      "type": "object",
+      "properties": {
+        "enabled": {"type": "boolean"},
+        "deliveryFailures": {"type": "integer", "minimum": 1},
+        "backlogRecords": {"type": "integer", "minimum": 1}
+      },
+      "required": ["enabled", "deliveryFailures", "backlogRecords"]
+    },
     "slo": {
       "type": "object",
       "properties": {
@@ -64,5 +73,5 @@
       }]
     }
   },
-  "required": ["job", "targetNamespace", "ruleLabels", "severity", "window", "pending", "expectedTargets", "graphFailures", "relayFailures", "deadLetters", "leadershipFailures", "traceExportFailures", "traceDropped", "llmBudget", "slo"]
+  "required": ["job", "targetNamespace", "ruleLabels", "severity", "window", "pending", "expectedTargets", "graphFailures", "relayFailures", "deadLetters", "leadershipFailures", "traceExportFailures", "traceDropped", "llmBudget", "llmRateLimit", "audit", "slo"]
 }

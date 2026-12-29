@@ -236,6 +236,50 @@ class Settings(BaseSettings):
     oidc_operator_groups: list[str] = Field(default_factory=list)
     oidc_viewer_groups: list[str] = Field(default_factory=list)
 
+    # --- Audit integrity ---------------------------------------------------
+    audit_enabled: bool = False
+    audit_collector_url: str | None = None
+    audit_collector_token: SecretStr | None = Field(default=None, min_length=32)
+    audit_stream_id: UUID | None = None
+
+    @field_validator("audit_collector_url")
+    @classmethod
+    def validate_audit_collector_url(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        parsed = urlsplit(value)
+        try:
+            port = parsed.port
+        except ValueError as exc:
+            raise ValueError("invalid audit collector port") from exc
+        if (
+            parsed.scheme != "https"
+            or not parsed.hostname
+            or parsed.username is not None
+            or parsed.password is not None
+            or parsed.query
+            or parsed.fragment
+            or port is not None
+            and not 1 <= port <= 65535
+        ):
+            raise ValueError("audit collector URL must be HTTPS without credentials or query")
+        return value
+
+    @model_validator(mode="after")
+    def validate_audit_configuration(self) -> "Settings":
+        audit_values = (
+            self.audit_collector_url,
+            self.audit_collector_token,
+            self.audit_stream_id,
+        )
+        if self.audit_enabled and any(value is None for value in audit_values):
+            raise ValueError(
+                "audit requires collector URL, collector token, and pre-enrolled stream ID"
+            )
+        if not self.audit_enabled and any(value is not None for value in audit_values):
+            raise ValueError("audit configuration requires audit_enabled")
+        return self
+
     # --- Logging ------------------------------------------------------------
     log_level: str = "INFO"
     metrics_bearer_token: SecretStr | None = Field(default=None, min_length=32)

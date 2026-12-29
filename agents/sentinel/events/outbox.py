@@ -8,12 +8,15 @@ them. It does **not** commit; the caller owns the transaction boundary.
 Also holds the envelope↔ORM mapping used by both the outbox and the relay.
 """
 
-from datetime import datetime
+from datetime import datetime, timedelta
 
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from sentinel.audit.record import event_audit_action
+from sentinel.db.models import AuditStream, EventDelivery
 from sentinel.db.models import Event as EventRow
-from sentinel.db.models import EventDelivery
+from sentinel.db.repository import TenantScopedRepository
 from sentinel.events.envelope import Event
 from sentinel.events.registry import SubscriberRegistry
 
@@ -67,6 +70,13 @@ async def emit(session: AsyncSession, event: Event, registry: SubscriberRegistry
     published_at = None if matching else event.occurred_at
 
     session.add(to_event_row(event, published_at=published_at))
+    stream = (
+        await session.execute(select(AuditStream).where(AuditStream.tenant_id == event.tenant_id))
+    ).scalar_one_or_none()
+    if stream is not None:
+        repository = TenantScopedRepository(session, event.tenant_id)
+        await repository.require_audit_checkpoint_fresh(timedelta(seconds=60))
+        await repository.append_audit_action(event_audit_action(event=event))
     for subscriber in matching:
         session.add(
             EventDelivery(

@@ -1,4 +1,4 @@
-"""Experimental supervision primitive; not wired into the runtime.
+"""Leadership supervision primitive used by the runtime.
 
 This does not fence transactions on other connections or external requests.
 """

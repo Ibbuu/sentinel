@@ -18,9 +18,10 @@ from sqlalchemy import text
 from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import AsyncEngine
 
+from sentinel.audit.record import AuditAction
 from sentinel.db.engine import create_session_factory
 from sentinel.db.models import LeadershipEpoch
-from sentinel.db.repository import LLMUsageConflict, tenant_scoped
+from sentinel.db.repository import AuditLedgerConflict, LLMUsageConflict, tenant_scoped
 from sentinel.ha.fencing import StaleLeadership, create_fenced_session_factory, fence_transaction
 from sentinel.ha.leadership import PostgresLeadership
 from sentinel.ha.token import LeadershipToken
@@ -33,6 +34,10 @@ pytestmark = pytest.mark.rls
 TENANT_SCOPED_TABLES = [
     "incidents",
     "leadership_epochs",
+    "audit_streams",
+    "audit_records",
+    "audit_retention",
+    "audit_archives",
     "llm_usage",
     "llm_rate_locks",
     "llm_rate_permits",
@@ -64,6 +69,50 @@ async def test_rls_connection_is_non_superuser_table_owner(rls_engine: AsyncEngi
     assert not role.rolsuper
     assert not role.rolbypassrls
     assert role.owns_table
+
+
+async def test_audit_streams_are_isolated_between_tenants(rls_engine: AsyncEngine) -> None:
+    a, b = uuid.uuid4(), uuid.uuid4()
+    await _seed_tenants(rls_engine, a, b)
+    factory = create_session_factory(rls_engine)
+    event_id = uuid.uuid4()
+    checkpoints = []
+    for tenant in (a, b):
+        async with tenant_scoped(factory, tenant) as (session, repo):
+            await repo.initialize_audit_stream(uuid.uuid4())
+            await repo.append_audit_action(
+                AuditAction(
+                    event_id=event_id,
+                    action="test.action",
+                    actor="operator",
+                    resource_type="incident",
+                    resource_id=uuid.uuid4(),
+                    outcome="recorded",
+                    occurred_at=datetime.now(UTC),
+                )
+            )
+            assert (
+                await session.execute(text("SELECT count(*) FROM audit_streams"))
+            ).scalar_one() == 1
+            assert (
+                await session.execute(text("SELECT count(*) FROM audit_records"))
+            ).scalar_one() == 1
+            assert (await repo.list_audit_records())[0].tenant_id == tenant
+            checkpoint = await repo.next_audit_checkpoint()
+            assert checkpoint is not None
+            checkpoints.append(checkpoint)
+    async with tenant_scoped(factory, a) as (_, repo):
+        with pytest.raises(AuditLedgerConflict, match="stream mismatch"):
+            await repo.acknowledge_audit_checkpoint(checkpoints[1])
+        with pytest.raises(AuditLedgerConflict, match="external checkpoint"):
+            await repo.reconcile_audit_checkpoint(checkpoints[1])
+        assert (await repo.reconcile_audit_checkpoint(checkpoints[0])).records == 1
+        await repo.acknowledge_audit_checkpoint(checkpoints[0])
+    async with tenant_scoped(factory, b) as (_, repo):
+        assert await repo.next_audit_checkpoint() == checkpoints[1]
+    async with factory() as session:
+        with pytest.raises(DBAPIError):
+            await session.execute(text("SELECT * FROM audit_records"))
 
 
 @pytest.mark.parametrize("table", TENANT_SCOPED_TABLES)

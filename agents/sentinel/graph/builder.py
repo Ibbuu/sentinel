@@ -13,10 +13,8 @@ The Supervisor is visited twice (§3.2): first it routes to the Planner; then,
 once the Kubernetes agent has gathered evidence, ``route_after_supervisor``
 returns ``"proceed"``, which each builder maps to its own next hop.
 
-The full builder takes :class:`WriteNodeDeps`. The read-only nodes' function
-signatures type their ``deps`` parameter as :class:`ReadOnlyNodeDeps`, so even
-though the concrete object carries the write client, those nodes cannot reach
-it — the type is the boundary (ADR 0003).
+The production graph takes :class:`ReadOnlyNodeDeps` and has no write client.
+The legacy write implementation remains separate (ADR 0026).
 """
 
 from functools import partial
@@ -26,7 +24,7 @@ from langgraph.checkpoint.base import BaseCheckpointSaver
 from langgraph.graph import END, START, StateGraph
 from langgraph.graph.state import CompiledStateGraph
 
-from sentinel.graph.deps import ReadOnlyNodeDeps, WriteNodeDeps
+from sentinel.graph.deps import ReadOnlyNodeDeps
 from sentinel.graph.nodes.automation import recommendation_only_automation
 from sentinel.graph.nodes.kubernetes import kubernetes
 from sentinel.graph.nodes.planner import planner
@@ -92,7 +90,7 @@ def route_after_automation(state: IncidentState) -> str:
 
 
 def build_incident_graph(
-    deps: WriteNodeDeps,
+    deps: ReadOnlyNodeDeps,
     checkpointer: BaseCheckpointSaver[Any],
 ) -> CompiledStateGraph[IncidentState, Any, Any, Any]:
     """Compile the full Phase 1 incident graph, compiled with ``checkpointer``

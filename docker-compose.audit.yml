@@ -1,0 +1,20 @@
+services:
+  audit-collector:
+    build:
+      context: ./agents
+      dockerfile: Dockerfile.collector
+    environment:
+      AUDIT_COLLECTOR_DATABASE: /data/audit-collector.sqlite3
+      AUDIT_COLLECTOR_TOKEN: ${AUDIT_COLLECTOR_TOKEN:?set AUDIT_COLLECTOR_TOKEN to a 32-character local value}
+    ports:
+      - "127.0.0.1:8001:8001"
+    volumes:
+      - audit-collector-data:/data
+    read_only: true
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    restart: unless-stopped
+volumes:
+  audit-collector-data:

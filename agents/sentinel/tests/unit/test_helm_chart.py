@@ -111,6 +111,42 @@ def test_stopped_by_default_and_restricted_active_only_service() -> None:
     assert env["ANTHROPIC_API_KEY"]["valueFrom"]["secretKeyRef"]["name"] == "llm"
 
 
+def test_audit_requires_explicit_preenrolled_collector_configuration() -> None:
+    assert render("--set", "config.audit.enabled=true").returncode != 0
+    assert (
+        render(
+            "--set",
+            "config.audit.enabled=true",
+            "--set-string",
+            "config.audit.collectorUrl=https://collector.example/checkpoints",
+        ).returncode
+        != 0
+    )
+    result = render(
+        "--set",
+        "config.audit.enabled=true",
+        "--set-string",
+        "config.audit.collectorUrl=https://collector.example/checkpoints",
+        "--set-string",
+        "config.audit.streamId=00000000-0000-0000-0000-000000000002",
+        "--set-string",
+        "secrets.audit.name=audit",
+    )
+    assert result.returncode == 0, result.stderr
+    resources = {doc["kind"]: doc for doc in yaml.safe_load_all(result.stdout) if doc}
+    env = {
+        item["name"]: item
+        for item in resources["Deployment"]["spec"]["template"]["spec"]["containers"][0]["env"]
+    }
+    assert env["SENTINEL_AUDIT_ENABLED"]["value"] == "true"
+    assert env["SENTINEL_AUDIT_COLLECTOR_URL"]["value"].startswith("https://")
+    assert env["SENTINEL_AUDIT_STREAM_ID"]["value"] == "00000000-0000-0000-0000-000000000002"
+    assert env["SENTINEL_AUDIT_COLLECTOR_TOKEN"]["valueFrom"]["secretKeyRef"] == {
+        "name": "audit",
+        "key": "token",
+    }
+
+
 @pytest.mark.parametrize(
     ("flag", "value"),
     [

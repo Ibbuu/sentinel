@@ -398,6 +398,29 @@ deployment recipe. Its local rendering tests are
 `cd agents` then `pytest sentinel/tests/unit/test_helm_chart.py`; Helm must be
 on `PATH` or specified by `SENTINEL_HELM`. Tests skip when Helm is unavailable.
 
+The recommendation-only graph uses no write MCP client. The
+[MCP installation guide](k8s/mcp-servers/README.md) describes the read-only
+server, the separate optional legacy write deployment, and its credential
+risks. Upgrading Sentinel does not remove an existing write server or its RBAC.
+
+Approval-decision submissions, resume confirmations, and attachment
+registrations now produce events in the same database transaction as their
+state change; an event-write failure rolls back that change. A submission is
+not proof that an approval was applied, and an attachment registration does
+not prove that an upload URL was issued or that an upload succeeded. These
+events can contain operator identities, notes, justifications, or filenames.
+The existing event store is **not** a tamper-evident audit trail: historical
+events may lack these records, other actions still need coverage, and events
+are archived and deleted under the existing retention policy. Independent integrity checkpoints are opt-in and fail closed when configured.
+[ADR 0033](docs/adr/0033-audit-integrity-boundary.md) documents the boundary.
+The runtime initializes an explicitly pre-enrolled stream, reconciles collector
+head state, dispatches ordered checkpoints, and records operational events in
+the same transaction that emits them. A configured backlog is blocked after the
+60-second bound. This prototype is not yet backed by a customer collector,
+complete action coverage review, deployed retention or an independent recovery
+drill. The ledger migration's downgrade deletes its data; see
+[the collector protocol](docs/audit-collector-protocol.md) before any downgrade.
+
 The image includes a maintenance migration preflight that compares the
 Postgres server and database reached by separately supplied migration and
 runtime credentials, rejects runtime roles able to bypass RLS, and uses the
@@ -405,6 +428,19 @@ verified migration connection for Alembic. The migration command by itself
 does not stop executors, lock out competing upgrades, verify a backup, or
 prove that infrastructure cannot redirect future connections. Use only as
 part of the documented, experimental coordinator workflow.
+
+The draft [disaster-recovery runbook](docs/disaster-recovery.md) records
+fencing, backup and independent audit-checkpoint requirements. Its local
+Postgres snapshot drill is not a production backup or deployed recovery test.
+The manual [GHCR promotion workflow](docs/release-promotion.md) separates
+validation from reviewer-gated publication and does not deploy customer clusters.
+The [local Docker audit collector](docs/audit-collector-local.md) provides a
+durable SQLite prototype for checkpoint and recovery tests; it is loopback-only
+and is not an independent production audit anchor.
+P0c implementation status is recorded in
+[P0c verification](docs/p0c-verification.md). Remaining P0c items require
+customer cluster, AWS/GHCR, database, OIDC or independently operated collector
+validation; repository tests and Docker prototypes do not claim those outcomes.
 
 ## The design record
 

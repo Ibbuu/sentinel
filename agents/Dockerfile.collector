@@ -1,0 +1,19 @@
+FROM python:3.12-slim@sha256:d348349087e79cfc52b4a3eda389c62ff9cee8f71f01cafb9e0f4e3e7eb70c14
+
+ENV PYTHONUNBUFFERED=1 PYTHONDONTWRITEBYTECODE=1
+WORKDIR /app
+RUN python -m pip install --no-cache-dir \
+    fastapi==0.115.6 \
+    uvicorn[standard]==0.34.0 \
+    pydantic==2.10.4 \
+    httpx==0.28.1
+RUN groupadd --system --gid 10002 collector \
+    && useradd --system --uid 10002 --gid collector --home-dir /nonexistent \
+       --no-create-home --shell /usr/sbin/nologin collector
+COPY sentinel /app/sentinel
+RUN mkdir -p /data && chown 10002:10002 /data
+USER 10002:10002
+EXPOSE 8001
+HEALTHCHECK --interval=10s --timeout=3s --retries=3 \
+    CMD ["python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8001/healthz')"]
+ENTRYPOINT ["python", "-m", "uvicorn", "sentinel.audit.service:app", "--host", "0.0.0.0", "--port", "8001"]

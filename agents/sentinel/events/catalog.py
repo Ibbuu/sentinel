@@ -24,12 +24,15 @@ class EventType(StrEnum):
     # Triggers
     ALERT_RECEIVED = "AlertReceived"
     INCIDENT_REPORTED_MANUALLY = "IncidentReportedManually"
+    ATTACHMENT_REGISTERED = "AttachmentRegistered"
     # Lifecycle
     INCIDENT_CREATED = "IncidentCreated"
     PLAN_GENERATED = "PlanGenerated"
     EVIDENCE_COLLECTED = "EvidenceCollected"
     HYPOTHESIS_GENERATED = "HypothesisGenerated"
     APPROVAL_REQUESTED = "ApprovalRequested"
+    APPROVAL_DECISION_SUBMITTED = "ApprovalDecisionSubmitted"
+    APPROVAL_RESUME_CONFIRMED = "ApprovalResumeConfirmed"
     APPROVAL_GRANTED = "ApprovalGranted"
     APPROVAL_REJECTED = "ApprovalRejected"
     REMEDIATION_EXECUTED = "RemediationExecuted"
@@ -65,6 +68,14 @@ class IncidentCreatedPayload(BaseModel):
     alert_source: str
 
 
+class AttachmentRegisteredPayload(BaseModel):
+    attachment_id: UUID
+    incident_id: UUID
+    filename: str
+    content_type: str
+    size_bytes: int
+
+
 class PlanGeneratedPayload(BaseModel):
     plan_id: UUID
     incident_id: UUID
@@ -88,6 +99,19 @@ class ApprovalRequestedPayload(BaseModel):
     approval_id: UUID
     incident_id: UUID
     risk_score: float
+
+
+class ApprovalDecisionSubmittedPayload(BaseModel):
+    approval_id: UUID
+    incident_id: UUID
+    decision: str
+    notes: str | None = None
+
+
+class ApprovalResumeConfirmedPayload(BaseModel):
+    approval_id: UUID
+    incident_id: UUID
+    justification: str
 
 
 class ApprovalGrantedPayload(BaseModel):
@@ -152,11 +176,14 @@ class RemediationReconciledPayload(BaseModel):
 PAYLOAD_MODELS: dict[EventType, type[BaseModel]] = {
     EventType.ALERT_RECEIVED: AlertReceivedPayload,
     EventType.INCIDENT_REPORTED_MANUALLY: IncidentReportedManuallyPayload,
+    EventType.ATTACHMENT_REGISTERED: AttachmentRegisteredPayload,
     EventType.INCIDENT_CREATED: IncidentCreatedPayload,
     EventType.PLAN_GENERATED: PlanGeneratedPayload,
     EventType.EVIDENCE_COLLECTED: EvidenceCollectedPayload,
     EventType.HYPOTHESIS_GENERATED: HypothesisGeneratedPayload,
     EventType.APPROVAL_REQUESTED: ApprovalRequestedPayload,
+    EventType.APPROVAL_DECISION_SUBMITTED: ApprovalDecisionSubmittedPayload,
+    EventType.APPROVAL_RESUME_CONFIRMED: ApprovalResumeConfirmedPayload,
     EventType.APPROVAL_GRANTED: ApprovalGrantedPayload,
     EventType.APPROVAL_REJECTED: ApprovalRejectedPayload,
     EventType.REMEDIATION_EXECUTED: RemediationExecutedPayload,

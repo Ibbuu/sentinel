@@ -1,0 +1,36 @@
+{{- if .Values.audit.enabled }}
+apiVersion: monitoring.coreos.com/v1
+kind: PrometheusRule
+metadata:
+  name: {{ printf "%s-sentinel-audit-alerts" (.Release.Name | trunc 42 | trimSuffix "-") }}
+  labels:
+    {{- toYaml .Values.ruleLabels | nindent 4 }}
+spec:
+  groups:
+    - name: {{ .Release.Name }}.sentinel.audit
+      rules:
+        - alert: SentinelAuditCollectorDeliveryFailures
+          expr: |
+            sum(increase(sentinel_audit_checkpoint_deliveries_total{job={{ .Values.job | quote }},namespace={{ .Values.targetNamespace | quote }},outcome="failed"}[{{ .Values.window }}])) >= {{ .Values.audit.deliveryFailures }}
+          for: {{ .Values.pending | quote }}
+          labels:
+            {{- include "sentinel-alerts.labels" . | nindent 12 }}
+          annotations:
+            summary: "Sentinel audit checkpoints are not reaching the independent collector"
+        - alert: SentinelAuditBacklog
+          expr: |
+            sum(sentinel_audit_uncheckpointed_records{job={{ .Values.job | quote }},namespace={{ .Values.targetNamespace | quote }}}) >= {{ .Values.audit.backlogRecords }}
+          for: {{ .Values.pending | quote }}
+          labels:
+            {{- include "sentinel-alerts.labels" . | nindent 12 }}
+          annotations:
+            summary: "Sentinel has uncheckpointed audit records"
+        - alert: SentinelAuditDisabledOnLeader
+          expr: |
+            sum(sentinel_audit_enabled{job={{ .Values.job | quote }},namespace={{ .Values.targetNamespace | quote }}}) == 0
+          for: {{ .Values.pending | quote }}
+          labels:
+            {{- include "sentinel-alerts.labels" . | nindent 12 }}
+          annotations:
+            summary: "No Sentinel leader has independent audit checkpointing enabled"
+{{- end }}

@@ -304,7 +304,7 @@ class IncidentRuntime:
     ) -> UUID:
         """Durably submit one decision; resume once its interrupt is checkpointed."""
         command = _DecisionCommand(decision=decision, decided_by=decided_by, notes=notes)
-        async with tenant_scoped(self._session_factory, self._tenant_id) as (_session, repo):
+        async with tenant_scoped(self._session_factory, self._tenant_id) as (session, repo):
             incident_id = await repo.submit_approval_decision(
                 approval_id, decision=command.decision, decided_by=decided_by, notes=notes
             )
@@ -312,6 +312,27 @@ class IncidentRuntime:
                 if await repo.get_approval(approval_id) is None:
                     raise ApprovalNotFound(str(approval_id))
                 raise ApprovalAlreadyDecided(str(approval_id))
+            incident = await repo.get_incident(incident_id)
+            if incident is None:
+                raise RuntimeError("approval references missing incident")
+            await emit(
+                session,
+                build_event(
+                    EventType.APPROVAL_DECISION_SUBMITTED,
+                    tenant_id=self._tenant_id,
+                    correlation_id=incident.correlation_id,
+                    aggregate_type="approval",
+                    aggregate_id=approval_id,
+                    payload={
+                        "approval_id": approval_id,
+                        "incident_id": incident_id,
+                        "decision": decision,
+                        "notes": notes,
+                    },
+                    actor=decided_by,
+                ),
+                self._registry,
+            )
         await self._try_dispatch_approvals()
         return incident_id
 
@@ -320,7 +341,7 @@ class IncidentRuntime:
     ) -> UUID:
         if not justification.strip():
             raise ValueError("resume confirmation requires a justification")
-        async with tenant_scoped(self._session_factory, self._tenant_id) as (_session, repo):
+        async with tenant_scoped(self._session_factory, self._tenant_id) as (session, repo):
             incident_id = await repo.confirm_approval_resume(
                 approval_id, confirmed_by=confirmed_by, justification=justification
             )
@@ -328,6 +349,26 @@ class IncidentRuntime:
                 if await repo.get_approval(approval_id) is None:
                     raise ApprovalNotFound(str(approval_id))
                 raise ApprovalResumeNotReviewable(str(approval_id))
+            incident = await repo.get_incident(incident_id)
+            if incident is None:
+                raise RuntimeError("approval references missing incident")
+            await emit(
+                session,
+                build_event(
+                    EventType.APPROVAL_RESUME_CONFIRMED,
+                    tenant_id=self._tenant_id,
+                    correlation_id=incident.correlation_id,
+                    aggregate_type="approval",
+                    aggregate_id=approval_id,
+                    payload={
+                        "approval_id": approval_id,
+                        "incident_id": incident_id,
+                        "justification": justification,
+                    },
+                    actor=confirmed_by,
+                ),
+                self._registry,
+            )
         await self._try_dispatch_approvals()
         return incident_id
 
@@ -418,11 +459,13 @@ async def build_runtime(settings: Settings) -> AsyncIterator[IncidentRuntime]:
     from psycopg_pool import AsyncConnectionPool
 
     from sentinel.api.startup import resume_scan
+    from sentinel.audit.collector import AuditCollectorClient
+    from sentinel.audit.dispatch import prepare_audit_startup, run_checkpoint_dispatcher
     from sentinel.db.engine import create_engine, create_session_factory
     from sentinel.events.relay import run_relay
     from sentinel.events.retention import S3Archiver
     from sentinel.graph.builder import build_incident_graph
-    from sentinel.graph.deps import WriteNodeDeps
+    from sentinel.graph.deps import ReadOnlyNodeDeps
     from sentinel.ha.activation import pause_for_acquisition
     from sentinel.ha.checkpoint import FencedPostgresSaver
     from sentinel.ha.fencing import create_fenced_session_factory
@@ -463,7 +506,7 @@ async def build_runtime(settings: Settings) -> AsyncIterator[IncidentRuntime]:
         kwargs={"autocommit": True, "prepare_threshold": 0, "row_factory": dict_row},
     ) as pool:
         saver = AsyncPostgresSaver(pool)
-        deps = WriteNodeDeps(
+        deps = ReadOnlyNodeDeps(
             session_factory=session_factory,
             registry=registry,
             tenant_id=settings.tenant_id,
@@ -478,7 +521,6 @@ async def build_runtime(settings: Settings) -> AsyncIterator[IncidentRuntime]:
             k8s_readonly=KubernetesMCPClient(
                 settings.k8s_mcp_readonly_url, name="k8s-mcp-readonly"
             ),
-            k8s_write=KubernetesMCPClient(settings.k8s_mcp_write_url, name="k8s-mcp-write"),
             archiver=S3Archiver(settings.s3_bucket, region_name=settings.aws_region),
         )
         graph = build_incident_graph(deps, saver)
@@ -511,10 +553,31 @@ async def build_runtime(settings: Settings) -> AsyncIterator[IncidentRuntime]:
                             valid = True
                             workers: list[asyncio.Task[None]] = []
                             leader_stop = asyncio.Event()
+                            audit_collector: AuditCollectorClient | None = None
                             try:
                                 token = await leadership.advance_epoch()
                                 fenced_factory = create_fenced_session_factory(engine, token)
                                 await pause_for_acquisition(fenced_factory, token, registry)
+                                if settings.audit_enabled:
+                                    if (
+                                        settings.audit_collector_url is None
+                                        or settings.audit_collector_token is None
+                                        or settings.audit_stream_id is None
+                                    ):
+                                        raise RuntimeError("audit configuration is incomplete")
+                                    audit_collector = AuditCollectorClient(
+                                        settings.audit_collector_url,
+                                        settings.audit_collector_token,
+                                    )
+                                    await audit_collector.__aenter__()
+                                    await prepare_audit_startup(
+                                        fenced_factory,
+                                        token,
+                                        settings.audit_stream_id,
+                                        audit_collector,
+                                    )
+                                    runtime.metrics.audit_enabled.set(1)
+                                    runtime.metrics.audit_backlog_records.set(0)
                                 if settings.llm_rate_limit_enabled:
                                     requests = settings.llm_requests_per_minute
                                     concurrent = settings.llm_max_concurrent
@@ -584,6 +647,18 @@ async def build_runtime(settings: Settings) -> AsyncIterator[IncidentRuntime]:
                                     ),
                                     asyncio.create_task(runtime.run_start_dispatcher(leader_stop)),
                                 ]
+                                if audit_collector is not None:
+                                    workers.append(
+                                        asyncio.create_task(
+                                            run_checkpoint_dispatcher(
+                                                fenced_factory,
+                                                token,
+                                                audit_collector,
+                                                leader_stop,
+                                                metrics=runtime.metrics,
+                                            )
+                                        )
+                                    )
                                 if settings.llm_budget_enabled:
                                     workers.append(
                                         asyncio.create_task(
@@ -605,10 +680,13 @@ async def build_runtime(settings: Settings) -> AsyncIterator[IncidentRuntime]:
                                 raise RuntimeError("leader worker stopped unexpectedly")
                             finally:
                                 deactivate()
+                                runtime.metrics.audit_enabled.set(0)
                                 leader_stop.set()
                                 for worker in workers:
                                     worker.cancel()
                                 await asyncio.gather(*workers, return_exceptions=True)
+                                if audit_collector is not None:
+                                    await audit_collector.aclose()
                                 await runtime.drain_requests()
                                 await runtime.aclose()
 

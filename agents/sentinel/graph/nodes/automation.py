@@ -11,12 +11,12 @@ from typing import Any
 from sentinel.db.repository import tenant_scoped
 from sentinel.events.catalog import EventType, build_event
 from sentinel.events.outbox import emit
-from sentinel.graph.deps import WriteNodeDeps
+from sentinel.graph.deps import ReadOnlyNodeDeps, WriteNodeDeps
 from sentinel.graph.state import IncidentState, RemediationResult
 
 
 async def recommendation_only_automation(
-    state: IncidentState, deps: WriteNodeDeps
+    state: IncidentState, deps: ReadOnlyNodeDeps
 ) -> dict[str, Any]:
     """Block execution when an older checkpoint reaches the automation node."""
     recommendation = state.get("recommendation") or "Seek operator review."

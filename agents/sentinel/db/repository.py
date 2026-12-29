@@ -11,6 +11,7 @@ evidence) to establish the pattern and prove tenant scoping. The remaining
 aggregates get their repository methods in the chunks that first need them.
 """
 
+import re
 from collections.abc import AsyncIterator, Sequence
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
@@ -22,8 +23,20 @@ from sqlalchemy import delete, func, or_, select, text, update
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+from sentinel.audit.collector import AuditCheckpoint
+from sentinel.audit.record import (
+    AuditAction,
+    AuditReconciliation,
+    AuditRecord,
+    AuditVerificationError,
+    verify_records,
+)
 from sentinel.db.models import (
     Approval,
+    AuditArchive,
+    AuditLedgerRecord,
+    AuditRetention,
+    AuditStream,
     Evidence,
     Hypothesis,
     Incident,
@@ -52,6 +65,18 @@ class LLMUsageConflict(Exception):
     """Accounting events disagree with an existing ledger entry."""
 
 
+class AuditLedgerConflict(Exception):
+    """Audit stream identity, contents, or sequence is inconsistent."""
+
+
+def _check_audit_backlog_age(recorded_at: datetime, now: datetime, max_age: timedelta) -> None:
+    age = now - recorded_at
+    if age < timedelta(0):
+        raise AuditLedgerConflict("audit backlog timestamp is in the future")
+    if age >= max_age:
+        raise AuditLedgerConflict("audit checkpoint backlog overdue")
+
+
 class TenantScopedRepository:
     """Data access for exactly one tenant.
 
@@ -69,6 +94,347 @@ class TenantScopedRepository:
     @property
     def tenant_id(self) -> UUID:
         return self._tenant_id
+
+    async def initialize_audit_stream(self, stream_id: UUID) -> None:
+        """Create a stream explicitly, or verify its previously bound identity."""
+        await self._session.execute(
+            insert(AuditStream)
+            .values(
+                tenant_id=self._tenant_id,
+                stream_id=stream_id,
+                head_sequence=0,
+                head_digest="0" * 64,
+            )
+            .on_conflict_do_nothing(index_elements=[AuditStream.tenant_id])
+        )
+        stream = await self._audit_stream_for_update()
+        if stream.stream_id != stream_id:
+            raise AuditLedgerConflict("tenant is already bound to a different stream")
+
+    async def _audit_stream_for_update(self) -> AuditStream:
+        stream = (
+            await self._session.execute(
+                select(AuditStream)
+                .where(AuditStream.tenant_id == self._tenant_id)
+                .with_for_update()
+            )
+        ).scalar_one_or_none()
+        if stream is None:
+            raise AuditLedgerConflict("audit stream is not initialized")
+        return stream
+
+    @staticmethod
+    def _decode_audit_record(row: AuditLedgerRecord) -> AuditRecord:
+        try:
+            record = AuditRecord.model_validate_json(row.canonical_bytes)
+        except ValueError as exc:
+            raise AuditLedgerConflict("invalid persisted audit record") from exc
+        if (
+            record.tenant_id != row.tenant_id
+            or record.stream_id != row.stream_id
+            or record.sequence != row.sequence
+            or record.action.event_id != row.event_id
+            or record.canonical_bytes() != row.canonical_bytes
+            or record.digest() != row.digest
+        ):
+            raise AuditLedgerConflict(
+                "persisted audit record does not match stored identity or digest"
+            )
+        return record
+
+    async def append_audit_action(self, action: AuditAction) -> AuditRecord:
+        """Append inside the caller's transaction; exact event retries are idempotent."""
+        stream = await self._audit_stream_for_update()
+        last = (
+            await self._session.execute(
+                select(AuditLedgerRecord)
+                .where(
+                    AuditLedgerRecord.tenant_id == self._tenant_id,
+                    AuditLedgerRecord.stream_id == stream.stream_id,
+                )
+                .order_by(AuditLedgerRecord.sequence.desc())
+                .limit(1)
+            )
+        ).scalar_one_or_none()
+        if last is None:
+            if stream.head_sequence != 0 or stream.head_digest != "0" * 64:
+                raise AuditLedgerConflict("audit stream head does not match records")
+        else:
+            record = self._decode_audit_record(last)
+            if last.sequence != stream.head_sequence or record.digest() != stream.head_digest:
+                raise AuditLedgerConflict("audit stream head does not match records")
+
+        existing = (
+            await self._session.execute(
+                select(AuditLedgerRecord).where(
+                    AuditLedgerRecord.tenant_id == self._tenant_id,
+                    AuditLedgerRecord.event_id == action.event_id,
+                )
+            )
+        ).scalar_one_or_none()
+        if existing is not None:
+            previous = self._decode_audit_record(existing)
+            if previous.action != action or previous.stream_id != stream.stream_id:
+                raise AuditLedgerConflict("conflicting audit action retry")
+            return previous
+        record = AuditRecord(
+            version=1,
+            tenant_id=self._tenant_id,
+            stream_id=stream.stream_id,
+            sequence=stream.head_sequence + 1,
+            previous_digest=stream.head_digest,
+            action=action,
+        )
+        self._session.add(
+            AuditLedgerRecord(
+                tenant_id=self._tenant_id,
+                stream_id=stream.stream_id,
+                sequence=record.sequence,
+                event_id=action.event_id,
+                canonical_bytes=record.canonical_bytes(),
+                digest=record.digest(),
+            )
+        )
+        stream.head_sequence = record.sequence
+        stream.head_digest = record.digest()
+        await self._session.flush()
+        return record
+
+    async def list_audit_records(self) -> list[AuditRecord]:
+        """Read and validate the complete local stream; it is not externally anchored here."""
+        stream = await self._audit_stream_for_update()
+        rows = (
+            (
+                await self._session.execute(
+                    select(AuditLedgerRecord)
+                    .where(
+                        AuditLedgerRecord.tenant_id == self._tenant_id,
+                        AuditLedgerRecord.stream_id == stream.stream_id,
+                    )
+                    .order_by(AuditLedgerRecord.sequence)
+                )
+            )
+            .scalars()
+            .all()
+        )
+        records = [self._decode_audit_record(row) for row in rows]
+        try:
+            verify_records(records)
+        except AuditVerificationError as exc:
+            raise AuditLedgerConflict("invalid audit stream") from exc
+        head = records[-1].digest() if records else "0" * 64
+        if len(records) != stream.head_sequence or head != stream.head_digest:
+            raise AuditLedgerConflict("audit stream head does not match records")
+        return records
+
+    async def reconcile_audit_checkpoint(
+        self, checkpoint: AuditCheckpoint | None
+    ) -> AuditReconciliation:
+        """Compare a caller-supplied external head without changing local progress."""
+        if checkpoint is None:
+            raise AuditLedgerConflict("external checkpoint is required")
+        stream = await self._audit_stream_for_update()
+        records = await self.list_audit_records()
+        try:
+            verification = verify_records(records, checkpoint)
+        except AuditVerificationError as exc:
+            raise AuditLedgerConflict("external checkpoint does not match audit stream") from exc
+        await self._audit_checkpoint_state(stream)
+        if verification.anchored_sequence < stream.acknowledged_sequence:
+            raise AuditLedgerConflict("external checkpoint is behind local acknowledgement")
+        return AuditReconciliation(
+            records=verification.records,
+            external_sequence=verification.anchored_sequence,
+            local_acknowledged_sequence=stream.acknowledged_sequence,
+            unanchored_records=verification.unanchored_records,
+        )
+
+    async def reconcile_empty_audit_stream(self, stream_id: UUID) -> AuditReconciliation:
+        """Check an independently enrolled empty stream against an empty local stream."""
+        stream = await self._audit_stream_for_update()
+        if stream.stream_id != stream_id:
+            raise AuditLedgerConflict("audit stream identity does not match collector")
+        records = await self.list_audit_records()
+        await self._audit_checkpoint_state(stream)
+        if records:
+            raise AuditLedgerConflict("collector is empty but local audit stream is not")
+        return AuditReconciliation(
+            records=0, external_sequence=0, local_acknowledged_sequence=0, unanchored_records=0
+        )
+
+    async def _audit_checkpoint_state(
+        self, stream: AuditStream
+    ) -> tuple[AuditLedgerRecord, AuditCheckpoint] | None:
+        if not 0 <= stream.acknowledged_sequence <= stream.head_sequence:
+            raise AuditLedgerConflict("invalid audit acknowledgement sequence")
+        if stream.acknowledged_sequence == 0:
+            if stream.acknowledged_digest != "0" * 64:
+                raise AuditLedgerConflict("invalid audit genesis acknowledgement")
+        else:
+            acknowledged = await self._session.get(
+                AuditLedgerRecord,
+                {
+                    "tenant_id": self._tenant_id,
+                    "stream_id": stream.stream_id,
+                    "sequence": stream.acknowledged_sequence,
+                },
+            )
+            if (
+                acknowledged is None
+                or self._decode_audit_record(acknowledged).digest() != stream.acknowledged_digest
+            ):
+                raise AuditLedgerConflict("audit acknowledgement does not match local record")
+        if stream.acknowledged_sequence == stream.head_sequence:
+            if stream.acknowledged_digest != stream.head_digest:
+                raise AuditLedgerConflict("audit acknowledgement does not match head")
+            return None
+        row = await self._session.get(
+            AuditLedgerRecord,
+            {
+                "tenant_id": self._tenant_id,
+                "stream_id": stream.stream_id,
+                "sequence": stream.acknowledged_sequence + 1,
+            },
+        )
+        if row is None:
+            raise AuditLedgerConflict("next audit checkpoint is missing")
+        record = self._decode_audit_record(row)
+        if record.previous_digest != stream.acknowledged_digest:
+            raise AuditLedgerConflict("next audit checkpoint does not match acknowledgement")
+        return row, record.checkpoint()
+
+    async def next_audit_checkpoint(self) -> AuditCheckpoint | None:
+        stream = await self._audit_stream_for_update()
+        state = await self._audit_checkpoint_state(stream)
+        return state[1] if state is not None else None
+
+    async def acknowledge_audit_checkpoint(self, checkpoint: AuditCheckpoint) -> None:
+        """Persist only exact, contiguous acknowledgements; identical repeats are safe."""
+        stream = await self._audit_stream_for_update()
+        if checkpoint.tenant_id != self._tenant_id or checkpoint.stream_id != stream.stream_id:
+            raise AuditLedgerConflict("audit acknowledgement stream mismatch")
+        state = await self._audit_checkpoint_state(stream)
+        if checkpoint.sequence <= stream.acknowledged_sequence:
+            row = await self._session.get(
+                AuditLedgerRecord,
+                {
+                    "tenant_id": self._tenant_id,
+                    "stream_id": stream.stream_id,
+                    "sequence": checkpoint.sequence,
+                },
+            )
+            if row is None or self._decode_audit_record(row).checkpoint() != checkpoint:
+                raise AuditLedgerConflict("conflicting duplicate audit acknowledgement")
+            return
+        if state is None or state[1] != checkpoint:
+            raise AuditLedgerConflict("audit acknowledgement is not the next checkpoint")
+        stream.acknowledged_sequence = checkpoint.sequence
+        stream.acknowledged_digest = checkpoint.digest
+        await self._session.flush()
+
+    async def require_audit_checkpoint_fresh(self, max_age: timedelta) -> None:
+        """Check backlog age while retaining the stream lock until transaction end."""
+        if max_age <= timedelta(0):
+            raise ValueError("maximum audit checkpoint age must be positive")
+        stream = await self._audit_stream_for_update()
+        state = await self._audit_checkpoint_state(stream)
+        if state is not None:
+            now = (await self._session.execute(select(func.clock_timestamp()))).scalar_one()
+            _check_audit_backlog_age(state[0].recorded_at, now, max_age)
+
+    async def audit_uncheckpointed_count(self) -> int:
+        """Return the count of local records after the acknowledged sequence."""
+        stream = await self._audit_stream_for_update()
+        await self._audit_checkpoint_state(stream)
+        if stream.acknowledged_sequence >= stream.head_sequence:
+            return 0
+        result = await self._session.execute(
+            select(func.count())
+            .select_from(AuditLedgerRecord)
+            .where(
+                AuditLedgerRecord.tenant_id == self._tenant_id,
+                AuditLedgerRecord.stream_id == stream.stream_id,
+                AuditLedgerRecord.sequence > stream.acknowledged_sequence,
+            )
+        )
+        return int(result.scalar_one())
+
+    async def configure_audit_retention(
+        self,
+        *,
+        retention_days: int,
+        archive_uri: str | None,
+        changed_by: str,
+    ) -> AuditRetention:
+        """Set protected retention metadata; this method never deletes audit rows."""
+        if retention_days < 30 or retention_days > 3650:
+            raise AuditLedgerConflict("audit retention must be between 30 and 3650 days")
+        if not changed_by.strip():
+            raise AuditLedgerConflict("audit retention requires an authorized changer")
+        if archive_uri is not None and (
+            len(archive_uri) > 2048
+            or any(ord(char) < 32 or ord(char) == 127 for char in archive_uri)
+        ):
+            raise AuditLedgerConflict("invalid audit archive URI")
+        row = await self._session.get(AuditRetention, {"tenant_id": self._tenant_id})
+        if row is None:
+            row = AuditRetention(
+                tenant_id=self._tenant_id,
+                retention_days=retention_days,
+                archive_uri=archive_uri,
+                changed_by=changed_by.strip(),
+            )
+            self._session.add(row)
+        else:
+            row.retention_days = retention_days
+            row.archive_uri = archive_uri
+            row.changed_by = changed_by.strip()
+            row.changed_at = datetime.now(UTC)
+        await self._session.flush()
+        return row
+
+    async def record_audit_archive(
+        self,
+        *,
+        stream_id: UUID,
+        from_sequence: int,
+        to_sequence: int,
+        archive_uri: str,
+        sha256: str,
+        external_checkpoint_digest: str,
+        created_by: str,
+    ) -> AuditArchive:
+        """Record an externally protected archive; it does not delete local records."""
+        if from_sequence < 1 or to_sequence < from_sequence:
+            raise AuditLedgerConflict("invalid audit archive sequence range")
+        if not re.fullmatch(r"[0-9a-f]{64}", sha256):
+            raise AuditLedgerConflict("audit archive SHA-256 is invalid")
+        if not re.fullmatch(r"[0-9a-f]{64}", external_checkpoint_digest):
+            raise AuditLedgerConflict("audit archive checkpoint digest is invalid")
+        if len(archive_uri) > 2048 or any(
+            ord(char) < 32 or ord(char) == 127 for char in archive_uri
+        ):
+            raise AuditLedgerConflict("invalid audit archive URI")
+        if not created_by.strip():
+            raise AuditLedgerConflict("audit archive requires an authorized creator")
+        stream = await self._audit_stream_for_update()
+        if stream.stream_id != stream_id:
+            raise AuditLedgerConflict("audit archive stream does not match tenant")
+        if to_sequence > stream.acknowledged_sequence:
+            raise AuditLedgerConflict("audit archive range is not externally acknowledged")
+        row = AuditArchive(
+            tenant_id=self._tenant_id,
+            stream_id=stream_id,
+            from_sequence=from_sequence,
+            to_sequence=to_sequence,
+            archive_uri=archive_uri,
+            sha256=sha256,
+            external_checkpoint_digest=external_checkpoint_digest,
+            created_by=created_by.strip(),
+        )
+        self._session.add(row)
+        await self._session.flush()
+        return row
 
     async def acquire_llm_permit(
         self, *, run_id: UUID, max_per_minute: int, max_concurrent: int, lease_seconds: int

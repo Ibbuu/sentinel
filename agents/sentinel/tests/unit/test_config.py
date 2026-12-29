@@ -54,6 +54,50 @@ def test_missing_required_field_raises(monkeypatch: pytest.MonkeyPatch) -> None:
         Settings()
 
 
+def test_audit_configuration_requires_explicit_preenrollment() -> None:
+    base = {"database_url": "postgresql+psycopg://localhost/db", "s3_bucket": "test"}
+    with pytest.raises(ValueError, match="audit requires"):
+        Settings(**base, audit_enabled=True)
+    with pytest.raises(ValueError, match="requires audit_enabled"):
+        Settings(
+            **base,
+            audit_collector_url="https://collector.example/checkpoints",
+            audit_collector_token="a" * 32,
+            audit_stream_id=DEFAULT_TENANT_ID,
+        )
+    settings = Settings(
+        **base,
+        audit_enabled=True,
+        audit_collector_url="https://collector.example/checkpoints",
+        audit_collector_token="a" * 32,
+        audit_stream_id=DEFAULT_TENANT_ID,
+    )
+    assert settings.audit_enabled
+    assert settings.audit_stream_id == DEFAULT_TENANT_ID
+    assert "a" * 32 not in repr(settings)
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "http://collector.example",
+        "https://collector.example?token=x",
+        "https://collector.example:99999",
+        "https://user:pass@collector.example",
+    ],
+)
+def test_audit_collector_url_is_https_only(url: str) -> None:
+    with pytest.raises(ValueError, match="audit collector"):
+        Settings(
+            database_url="postgresql+psycopg://localhost/db",
+            s3_bucket="test",
+            audit_enabled=True,
+            audit_collector_url=url,
+            audit_collector_token="a" * 32,
+            audit_stream_id=DEFAULT_TENANT_ID,
+        )
+
+
 @pytest.mark.parametrize(
     "values",
     [

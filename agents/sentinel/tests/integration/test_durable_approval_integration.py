@@ -11,6 +11,7 @@ import pytest
 from langchain_core.messages import BaseMessage
 from langchain_core.tools import BaseTool
 from langgraph.checkpoint.postgres.aio import AsyncPostgresSaver
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from sentinel.api.runtime import (
@@ -19,6 +20,7 @@ from sentinel.api.runtime import (
     IncidentRuntime,
 )
 from sentinel.api.startup import resume_scan
+from sentinel.db.models import Event
 from sentinel.db.repository import tenant_scoped
 from sentinel.events.registry import SubscriberRegistry
 from sentinel.graph.builder import build_incident_graph
@@ -90,6 +92,21 @@ async def test_concurrent_decisions_commit_one_and_resume_once(
             {"decision": "approved", "decided_by": "alice", "notes": "approved"},
             {"decision": "rejected", "decided_by": "bob", "notes": "rejected"},
         )
+        events = (
+            (
+                await _session.execute(
+                    select(Event).where(
+                        Event.event_type == "ApprovalDecisionSubmitted",
+                        Event.aggregate_id == approval_id,
+                    )
+                )
+            )
+            .scalars()
+            .all()
+        )
+        assert len(events) == 1
+        assert events[0].payload["decision"] == row.decision_request["decision"]
+        assert events[0].event_metadata["actor"] == row.decision_request["decided_by"]
 
 
 async def test_queued_resume_requires_admin_confirmation_after_restart(
@@ -120,6 +137,52 @@ async def test_queued_resume_requires_admin_confirmation_after_restart(
         assert row.resume_confirmed_by == "admin"
         assert row.resume_confirmation == "Previous executor stopped and reconciled"
         assert row.resume_confirmed_at is not None
+        event = (
+            await _session.execute(
+                select(Event).where(
+                    Event.event_type == "ApprovalResumeConfirmed", Event.aggregate_id == approval_id
+                )
+            )
+        ).scalar_one()
+        assert event.event_metadata["actor"] == "admin"
+        assert event.payload["justification"] == "Previous executor stopped and reconciled"
+
+
+async def test_decision_rolls_back_when_event_write_fails(
+    session_factory: async_sessionmaker[AsyncSession], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _, approval_id = await _approval(session_factory)
+    runtime, graph = _runtime(session_factory, approval_id)
+    monkeypatch.setattr(
+        "sentinel.api.runtime.emit", AsyncMock(side_effect=RuntimeError("audit failure"))
+    )
+    with pytest.raises(RuntimeError, match="audit failure"):
+        await runtime.decide(approval_id, decision="approved", decided_by="alice", notes=None)
+    graph.aget_state.assert_not_awaited()
+    async with tenant_scoped(session_factory, DEFAULT_TENANT_ID) as (_session, repo):
+        approval = await repo.get_approval(approval_id)
+        assert approval is not None and approval.decision_request is None
+
+
+async def test_resume_confirmation_rolls_back_when_event_write_fails(
+    session_factory: async_sessionmaker[AsyncSession], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _, approval_id = await _approval(session_factory)
+    runtime, graph = _runtime(session_factory, approval_id)
+    graph.aget_state.return_value = SimpleNamespace(tasks=[])
+    await runtime.decide(approval_id, decision="approved", decided_by="alice", notes=None)
+    await resume_scan(session_factory, DEFAULT_TENANT_ID)
+    monkeypatch.setattr(
+        "sentinel.api.runtime.emit", AsyncMock(side_effect=RuntimeError("audit failure"))
+    )
+    with pytest.raises(RuntimeError, match="audit failure"):
+        await runtime.confirm_approval_resume(
+            approval_id, confirmed_by="admin", justification="Previous executor stopped"
+        )
+    async with tenant_scoped(session_factory, DEFAULT_TENANT_ID) as (_session, repo):
+        approval = await repo.get_approval(approval_id)
+        assert approval is not None and approval.resume_dispatch == "review"
+        assert approval.resume_confirmed_by is None
 
 
 async def test_claimed_resume_is_not_replayed_after_restart(

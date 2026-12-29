@@ -1,0 +1,98 @@
+name: Gated GHCR release
+
+on:
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: "Immutable release tag, for example v1.2.3"
+        required: true
+        type: string
+      chart_version:
+        description: "Chart version, for example 1.2.3"
+        required: true
+        type: string
+
+permissions:
+  contents: read
+  packages: write
+  attestations: write
+  id-token: write
+
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: azure/setup-helm@v4.3.0
+        with:
+          version: v3.19.2
+      - name: Validate release inputs
+        shell: bash
+        run: |
+          [[ '${{ inputs.release_tag }}' =~ ^v[0-9]+\.[0-9]+\.[0-9]+([.-][0-9A-Za-z.-]+)?$ ]]
+          [[ '${{ inputs.chart_version }}' =~ ^[0-9]+\.[0-9]+\.[0-9]+([.-][0-9A-Za-z.-]+)?$ ]]
+      - name: Install dependencies
+        working-directory: agents
+        run: pip install -r requirements.txt ruff mypy pytest pytest-asyncio PyYAML==6.0.2
+      - name: Static and offline checks
+        working-directory: agents
+        run: |
+          ruff check .
+          ruff format --check .
+          mypy phase0_raw_tool_calling phase0_first_langgraph_agent sentinel
+          pytest -q
+      - name: Helm rendering checks
+        working-directory: agents
+        env:
+          SENTINEL_PROMTOOL_DOCKER: "1"
+        run: pytest sentinel/tests/unit/test_helm_chart.py -q
+  publish:
+    needs: validate
+    runs-on: ubuntu-latest
+    outputs:
+      digest: ${{ steps.push.outputs.digest }}
+    environment:
+      name: production
+      url: https://github.com/${{ github.repository }}/releases
+    steps:
+      - uses: actions/checkout@v4
+      - uses: azure/setup-helm@v4.3.0
+        with:
+          version: v3.19.2
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - uses: docker/setup-buildx-action@v3
+      - name: Build and push immutable runtime image
+        id: push
+        uses: docker/build-push-action@v6
+        with:
+          context: ./agents
+          push: true
+          tags: ghcr.io/${{ github.repository_owner }}/sentinel:${{ inputs.release_tag }}
+          provenance: true
+          sbom: true
+      - name: Package and push chart
+        shell: bash
+        run: |
+          python - <<'PY'
+          from pathlib import Path
+          import yaml
+          chart = Path("k8s/sentinel/Chart.yaml")
+          data = yaml.safe_load(chart.read_text())
+          data["version"] = "${{ inputs.chart_version }}"
+          data["appVersion"] = "${{ inputs.release_tag }}"
+          chart.write_text(yaml.safe_dump(data, sort_keys=False))
+          PY
+          helm package k8s/sentinel --destination .
+          helm registry login ghcr.io -u '${{ github.actor }}' -p '${{ secrets.GITHUB_TOKEN }}'
+          helm push sentinel-${{ inputs.chart_version }}.tgz oci://ghcr.io/${{ github.repository_owner }}/sentinel-charts
+      - name: Record immutable release
+        run: |
+          test -n '${{ steps.push.outputs.digest }}'
+          printf 'Release %s image digest %s\n' '${{ inputs.release_tag }}' '${{ steps.push.outputs.digest }}'

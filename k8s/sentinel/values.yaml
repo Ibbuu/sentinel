@@ -26,6 +26,9 @@ secrets:
   tracing:
     name: ""
     key: api-key
+  audit:
+    name: ""
+    key: token
 
 config:
   # Existing installations retain the seeded identity. Fresh databases may
@@ -69,6 +72,10 @@ config:
     viewerGroups: []
   k8sMcpReadonlyUrl: "http://k8s-mcp-readonly.sentinel-system.svc.cluster.local:8080"
   k8sMcpWriteUrl: "http://k8s-mcp-write.sentinel-system.svc.cluster.local:8080"
+  audit:
+    enabled: false
+    collectorUrl: ""
+    streamId: ""
 
 # An externally managed service account may be used for cloud workload
 # identity. Its permissions and token injection must be verified separately.

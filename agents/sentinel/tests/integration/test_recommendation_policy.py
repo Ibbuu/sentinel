@@ -14,6 +14,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from sentinel.db.models import Approval, Incident, Remediation
 from sentinel.graph.builder import build_incident_graph
+from sentinel.graph.deps import ReadOnlyNodeDeps
 from sentinel.graph.state import ApprovalDecision, ProposedAction
 from sentinel.tests.integration.test_full_graph_integration import (
     _config,
@@ -30,6 +31,17 @@ class ForbiddenWriteClient:
         raise AssertionError("recommendation-only graph accessed the write client")
 
 
+def _readonly_deps(deps) -> ReadOnlyNodeDeps:
+    return ReadOnlyNodeDeps(
+        session_factory=deps.session_factory,
+        registry=deps.registry,
+        tenant_id=deps.tenant_id,
+        chat_model=deps.chat_model,
+        k8s_readonly=deps.k8s_readonly,
+        archiver=deps.archiver,
+    )
+
+
 async def test_new_incident_escalates_without_approval_or_write(
     session_factory: async_sessionmaker[AsyncSession],
     db_session: AsyncSession,
@@ -42,8 +54,7 @@ async def test_new_incident_escalates_without_approval_or_write(
     deps = _deps(
         session_factory, make_chat_model(_model_responses()), make_k8s_client, fake_archiver
     )
-    deps.k8s_write = ForbiddenWriteClient()
-    graph = build_incident_graph(deps, InMemorySaver())
+    graph = build_incident_graph(_readonly_deps(deps), InMemorySaver())
     result = await graph.ainvoke(_initial(incident_id, correlation_id), _config(incident_id))
     assert "__interrupt__" not in result
     assert result["recommendation"] == "Raise the cartservice memory limit if it recurs."
@@ -74,8 +85,7 @@ async def test_approved_checkpoint_is_blocked_and_escalated(
         make_k8s_client,
         fake_archiver,
     )
-    deps.k8s_write = ForbiddenWriteClient()
-    graph = build_incident_graph(deps, InMemorySaver())
+    graph = build_incident_graph(_readonly_deps(deps), InMemorySaver())
     state = _initial(incident_id, correlation_id)
     state["approval"] = ApprovalDecision(
         approval_id=uuid4(), decision="approved", decided_by="operator"

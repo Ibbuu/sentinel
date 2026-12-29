@@ -32,7 +32,6 @@ from sentinel.tests.integration.test_api_integration import (
 from sentinel.tests.integration.test_full_graph_integration import (
     _model_responses,
     _readonly_tool,
-    _write_tool,
 )
 
 pytestmark = pytest.mark.integration
@@ -268,12 +267,12 @@ async def test_active_runtime_recommends_with_fenced_checkpoints(
     else:
         model = make_chat_model(responses)
         monkeypatch.setattr("sentinel.llm.build_chat_model", lambda settings: model)
-    monkeypatch.setattr(
-        "sentinel.mcp.kubernetes.KubernetesMCPClient",
-        lambda _url, name: make_k8s_client(
-            [_readonly_tool("Running")] if name == "k8s-mcp-readonly" else [_write_tool()]
-        ),
-    )
+
+    def readonly_client(_url, name):
+        assert name == "k8s-mcp-readonly", "runtime must not construct a write MCP client"
+        return make_k8s_client([_readonly_tool("Running")])
+
+    monkeypatch.setattr("sentinel.mcp.kubernetes.KubernetesMCPClient", readonly_client)
     monkeypatch.setattr(
         "sentinel.events.retention.S3Archiver", lambda *args, **kwargs: fake_archiver
     )

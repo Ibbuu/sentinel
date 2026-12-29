@@ -22,7 +22,9 @@ from sqlalchemy import (
     Boolean,
     DateTime,
     ForeignKey,
+    ForeignKeyConstraint,
     Integer,
+    LargeBinary,
     Numeric,
     Text,
     Uuid,
@@ -66,6 +68,69 @@ class LeadershipEpoch(TenantScoped, Base):
 
     tenant_id: Mapped[UUID] = mapped_column(Uuid, ForeignKey("tenants.id"), primary_key=True)
     epoch: Mapped[int] = mapped_column(BigInteger, nullable=False)
+
+
+class AuditStream(TenantScoped, Base):
+    __tablename__ = "audit_streams"
+
+    tenant_id: Mapped[UUID] = mapped_column(Uuid, ForeignKey("tenants.id"), primary_key=True)
+    stream_id: Mapped[UUID] = mapped_column(Uuid, nullable=False)
+    head_sequence: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    head_digest: Mapped[str] = mapped_column(Text, nullable=False)
+    acknowledged_sequence: Mapped[int] = mapped_column(
+        BigInteger, nullable=False, server_default="0"
+    )
+    acknowledged_digest: Mapped[str] = mapped_column(
+        Text, nullable=False, server_default=text("repeat('0', 64)")
+    )
+
+
+class AuditLedgerRecord(TenantScoped, Base):
+    __tablename__ = "audit_records"
+    __table_args__ = (
+        ForeignKeyConstraint(
+            ["tenant_id", "stream_id"], ["audit_streams.tenant_id", "audit_streams.stream_id"]
+        ),
+    )
+
+    tenant_id: Mapped[UUID] = mapped_column(Uuid, primary_key=True)
+    stream_id: Mapped[UUID] = mapped_column(Uuid, primary_key=True)
+    sequence: Mapped[int] = mapped_column(BigInteger, primary_key=True)
+    event_id: Mapped[UUID] = mapped_column(Uuid, nullable=False)
+    canonical_bytes: Mapped[bytes] = mapped_column(LargeBinary, nullable=False)
+    digest: Mapped[str] = mapped_column(Text, nullable=False)
+    recorded_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.clock_timestamp()
+    )
+
+
+class AuditRetention(TenantScoped, Base):
+    __tablename__ = "audit_retention"
+
+    tenant_id: Mapped[UUID] = mapped_column(Uuid, ForeignKey("tenants.id"), primary_key=True)
+    retention_days: Mapped[int] = mapped_column(Integer, nullable=False)
+    archive_uri: Mapped[str | None] = mapped_column(Text)
+    changed_by: Mapped[str] = mapped_column(Text, nullable=False)
+    changed_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.clock_timestamp()
+    )
+
+
+class AuditArchive(TenantScoped, Base):
+    __tablename__ = "audit_archives"
+    __table_args__ = ()
+
+    tenant_id: Mapped[UUID] = mapped_column(Uuid, ForeignKey("tenants.id"), primary_key=True)
+    stream_id: Mapped[UUID] = mapped_column(Uuid, primary_key=True)
+    from_sequence: Mapped[int] = mapped_column(BigInteger, primary_key=True)
+    to_sequence: Mapped[int] = mapped_column(BigInteger, primary_key=True)
+    archive_uri: Mapped[str] = mapped_column(Text, nullable=False)
+    sha256: Mapped[str] = mapped_column(Text, nullable=False)
+    external_checkpoint_digest: Mapped[str] = mapped_column(Text, nullable=False)
+    created_by: Mapped[str] = mapped_column(Text, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.clock_timestamp()
+    )
 
 
 class LLMUsage(TenantScoped, Base):
@@ -357,6 +422,10 @@ class EventDelivery(TenantScoped, Base):
 ALL_TABLES: tuple[str, ...] = (
     "tenants",
     "leadership_epochs",
+    "audit_streams",
+    "audit_records",
+    "audit_retention",
+    "audit_archives",
     "write_gates",
     "incidents",
     "manual_reports",

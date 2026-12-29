@@ -1,10 +1,8 @@
 """Node dependencies, injected when the graph is built.
 
-Split by capability so the "read-only by default" boundary (ADR 0003) is a
-type, not a convention: :class:`ReadOnlyNodeDeps` has the read-only
-Kubernetes client and *no field* for the write client, so a read-only node
-literally cannot reach it. :class:`WriteNodeDeps` adds the write client and
-is given only to the Automation node (chunk 4).
+Split by capability: :class:`ReadOnlyNodeDeps` has no write client and is
+used by the production graph. :class:`WriteNodeDeps` adds the write client
+for the retained legacy automation implementation (ADR 0026).
 
 Nodes are bound to their deps with ``functools.partial`` in the builder;
 tests pass fakes (a fake chat model, a fake MCP client).

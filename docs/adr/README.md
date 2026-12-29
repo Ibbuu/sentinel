@@ -38,3 +38,5 @@ new one instead.
 | [0029](0029-estimated-llm-budget.md) | Warn-only estimated LLM budget | Accepted (local implementation; deployed validation pending) |
 | [0030](0030-llm-admission.md) | Shared LLM admission limits | Accepted (local implementation; deployed validation pending) |
 | [0031](0031-llm-models-and-prompt-caching.md) | Per-node models and provider-managed prompt caching | Accepted (local implementation; provider validation pending) |
+| [0032](0032-recommendation-only-mcp-credentials.md) | Recommendation-only Kubernetes MCP credentials | Accepted (local implementation; deployed validation pending) |
+| [0033](0033-audit-integrity-boundary.md) | Independently checkpointed audit trail | Accepted (opt-in runtime implementation; deployed validation pending) |

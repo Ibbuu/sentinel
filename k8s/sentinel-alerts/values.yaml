@@ -21,6 +21,10 @@ llmRateLimit:
   enabled: false
   stateFailures: 1
   timeouts: 1
+audit:
+  enabled: false
+  deliveryFailures: 1
+  backlogRecords: 1
 
 # SLOs are separately opt-in and require explicit objectives and coverage.
 slo:

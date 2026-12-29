@@ -1,9 +1,8 @@
 # Helm values for the write-scoped Kubernetes MCP server (ADR 0003).
-# Consumed by the Automation node, only after Risk & Approval grants approval.
-# This instance is NOT read-only, but its ServiceAccount (write-rbac.yaml) is
-# scoped to the online-boutique namespace and to the specific verbs Phase 1
-# remediations need (delete pod, patch/scale deployment) — the least-privilege
-# half of "read-only by default; approval before any write".
+# Optional legacy deployment; NOT used by the recommendation-only graph.
+# Its ServiceAccount has broad read/write permissions, including Secrets.
+# Deploying it does not enable Sentinel remediation and grants authority to
+# anyone able to use the MCP endpoint. See README.md before opting in.
 #
 # WRITTEN, NOT APPLIED. Install per k8s/mcp-servers/README.md.
 

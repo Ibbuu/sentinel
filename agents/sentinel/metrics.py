@@ -121,6 +121,24 @@ class RuntimeMetrics:
             "Detected leadership losses.",
             registry=self.registry,
         )
+        self.audit_enabled = Gauge(
+            "sentinel_audit_enabled",
+            "Whether independent audit checkpointing is active on this leader.",
+            registry=self.registry,
+        )
+        self.audit_checkpoint_deliveries = Counter(
+            "sentinel_audit_checkpoint_deliveries",
+            "Audit checkpoint delivery outcomes.",
+            ["outcome"],
+            registry=self.registry,
+        )
+        for outcome in ("delivered", "failed", "blocked"):
+            self.audit_checkpoint_deliveries.labels(outcome=outcome)
+        self.audit_backlog_records = Gauge(
+            "sentinel_audit_uncheckpointed_records",
+            "Unacknowledged audit records on this leader.",
+            registry=self.registry,
+        )
 
     def render(self, *, serving: bool) -> bytes:
         self.leader.set(1 if serving else 0)

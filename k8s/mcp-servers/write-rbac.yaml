@@ -1,12 +1,7 @@
-# RBAC for the write-scoped Kubernetes MCP server (ADR 0003, broadened in
-# ADR 0013). Still a namespaced Role in online-boutique — NOT a ClusterRole, so
-# the blast radius is exactly the demo app's namespace — but covering the
-# resources a human SRE actually remediates so the agent can RESOLVE (not just
-# recommend) config/network/storage/quota/autoscaling issues. Every write is
-# still gated by the human-approval flow (ADR 0006); the namespace boundary and
-# that approval are the safety, not a thin verb list. Bound to the
-# k8s-mcp-write ServiceAccount in sentinel-system (a RoleBinding may reference a
-# subject in another namespace).
+# Optional legacy RBAC, NOT required by the recommendation-only graph.
+# This Role grants broad access, including Secret reads and writes, in
+# online-boutique. The Sentinel approval flow does not protect the MCP endpoint
+# from other clients. Review the risks in README.md before applying.
 apiVersion: rbac.authorization.k8s.io/v1
 kind: Role
 metadata:
