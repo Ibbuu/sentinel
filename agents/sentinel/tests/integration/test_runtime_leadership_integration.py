@@ -258,7 +258,8 @@ async def test_active_runtime_recommends_with_fenced_checkpoints(
             ),
             "kube-model": NamedFakeModel(model_id="kube-model", responses=responses[1:3]),
             "risk-model": NamedFakeModel(model_id="risk-model", responses=responses[3:4]),
-            "rca-model": NamedFakeModel(model_id="rca-model", responses=responses[4:]),
+            "critic-model": NamedFakeModel(model_id="critic-model", responses=responses[4:5]),
+            "rca-model": NamedFakeModel(model_id="rca-model", responses=responses[5:]),
         }
         monkeypatch.setattr(
             "sentinel.llm.build_chat_model",
@@ -287,11 +288,13 @@ async def test_active_runtime_recommends_with_fenced_checkpoints(
             "llm_node_models": {
                 "kubernetes": "kube-model",
                 "risk": "risk-model",
+                "critic": "critic-model",
                 "rca": "rca-model",
             },
             "llm_model_prices": {
                 "kube-model": {"input_per_million": "3", "output_per_million": "4"},
                 "risk-model": {"input_per_million": "5", "output_per_million": "6"},
+                "critic-model": {"input_per_million": "9", "output_per_million": "10"},
                 "rca-model": {"input_per_million": "7", "output_per_million": "8"},
             },
             "llm_rate_limit_enabled": True,
@@ -333,9 +336,9 @@ async def test_active_runtime_recommends_with_fenced_checkpoints(
         usage = await client.get("/v1/llm-usage", headers=operator)
         if accounting_enabled:
             assert usage.status_code == 200
-            assert usage.json()["completed_calls"] == 5
+            assert usage.json()["completed_calls"] == 6
             assert usage.json()["unpriced_calls"] == 0
-            assert Decimal(usage.json()["estimated_cost_usd"]) == Decimal("0.000238")
+            assert Decimal(usage.json()["estimated_cost_usd"]) == Decimal("0.000348")
             assert usage.json()["pending_calls"] == 0
             assert usage.json()["token_warning"] is True
             async with tenant_scoped(app.state.runtime.session_factory, DEFAULT_TENANT_ID) as (
@@ -353,13 +356,14 @@ async def test_active_runtime_recommends_with_fenced_checkpoints(
                 rows = (
                     await session.execute(select(LLMUsage.model, LLMUsage.estimated_cost_usd))
                 ).all()
-            assert permits == 5
+            assert permits == 6
             assert sorted(rows) == sorted(
                 [
                     ("claude-sonnet-4-5", Decimal("0.000014")),
                     ("kube-model", Decimal("0.000038")),
                     ("kube-model", Decimal("0.000038")),
                     ("risk-model", Decimal("0.000062")),
+                    ("critic-model", Decimal("0.000110")),
                     ("rca-model", Decimal("0.000086")),
                 ]
             )

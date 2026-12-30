@@ -33,7 +33,7 @@ _RISK = {
     "remediable": True,
     "recommendation": "Raise the cartservice memory limit if it recurs.",
     "action_type": "pods_delete",
-    "action_input": {"name": "cart", "namespace": "default"},
+    "action_input": {"name": "cart", "namespace": "boutique"},
     "reason": "the pod is crashlooping after an OOM",
     "expected_impact": "the Deployment recreates the pod",
     "risk_score": 0.5,
@@ -41,7 +41,7 @@ _RISK = {
     "verification": [
         {
             "tool": "pods_list_in_namespace",
-            "args": {"namespace": "default", "labelSelector": "app=cart"},
+            "args": {"namespace": "boutique", "labelSelector": "app=cart"},
             "assertion": {"path": "pods", "contains": "Running"},
         }
     ],
@@ -72,7 +72,8 @@ def _write_tool() -> BaseTool:
 
 
 def _model_responses() -> list[BaseMessage]:
-    # planner, kubernetes tool-call, kubernetes final, risk assessment, rca text
+    # planner, kubernetes tool-call, kubernetes final, risk assessment,
+    # critic assessment, rca text
     return [
         AIMessage(content='[{"tool":"pods_list_in_namespace","rationale":"check the pod"}]'),
         AIMessage(
@@ -83,6 +84,17 @@ def _model_responses() -> list[BaseMessage]:
         ),
         AIMessage(content="Investigation complete."),
         AIMessage(content=json.dumps(_RISK)),
+        AIMessage(
+            content=json.dumps(
+                {
+                    "verdict": "accept",
+                    "issues": [],
+                    "revised_hypothesis": None,
+                    "revised_recommendation": None,
+                    "revised_action_input": {},
+                }
+            )
+        ),
         AIMessage(content="# RCA\nThe pod was OOMKilled and recreated."),
     ]
 
