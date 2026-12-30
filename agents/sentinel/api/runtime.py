@@ -464,6 +464,7 @@ async def build_runtime(settings: Settings) -> AsyncIterator[IncidentRuntime]:
     from sentinel.db.engine import create_engine, create_session_factory
     from sentinel.events.relay import run_relay
     from sentinel.events.retention import S3Archiver
+    from sentinel.evidence.providers import HTTPRuntimeEvidenceProvider
     from sentinel.graph.builder import build_incident_graph
     from sentinel.graph.deps import ReadOnlyNodeDeps
     from sentinel.ha.activation import pause_for_acquisition
@@ -522,6 +523,11 @@ async def build_runtime(settings: Settings) -> AsyncIterator[IncidentRuntime]:
                 settings.k8s_mcp_readonly_url, name="k8s-mcp-readonly"
             ),
             archiver=S3Archiver(settings.s3_bucket, region_name=settings.aws_region),
+            runtime_evidence=(
+                HTTPRuntimeEvidenceProvider(settings.runtime_evidence_url)
+                if settings.runtime_evidence_url is not None
+                else None
+            ),
         )
         graph = build_incident_graph(deps, saver)
         runtime = IncidentRuntime(

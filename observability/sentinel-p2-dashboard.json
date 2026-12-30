@@ -1,0 +1,52 @@
+{
+  "id": null,
+  "uid": "sentinel-p2",
+  "title": "Sentinel P2 Synthetic Evidence",
+  "timezone": "browser",
+  "schemaVersion": 39,
+  "version": 1,
+  "refresh": "5s",
+  "panels": [
+    {
+      "id": 1,
+      "title": "Synthetic Error Rate",
+      "type": "timeseries",
+      "gridPos": {"x": 0, "y": 0, "w": 12, "h": 8},
+      "datasource": {"type": "prometheus", "uid": "prometheus"},
+      "targets": [
+        {
+          "expr": "sentinel_synthetic_error_rate",
+          "legendFormat": "{{service}}",
+          "refId": "A"
+        }
+      ]
+    },
+    {
+      "id": 2,
+      "title": "Synthetic p95 Latency",
+      "type": "timeseries",
+      "gridPos": {"x": 12, "y": 0, "w": 12, "h": 8},
+      "datasource": {"type": "prometheus", "uid": "prometheus"},
+      "targets": [
+        {
+          "expr": "sentinel_synthetic_latency_p95_milliseconds",
+          "legendFormat": "{{service}}",
+          "refId": "A"
+        }
+      ]
+    },
+    {
+      "id": 3,
+      "title": "Synthetic Cartservice Logs",
+      "type": "logs",
+      "gridPos": {"x": 0, "y": 8, "w": 24, "h": 10},
+      "datasource": {"type": "loki", "uid": "loki"},
+      "targets": [
+        {
+          "expr": "{service=\"cartservice\",namespace=\"online-boutique\"}",
+          "refId": "A"
+        }
+      ]
+    }
+  ]
+}

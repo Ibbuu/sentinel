@@ -59,6 +59,19 @@ class RemediationResult(BaseModel):
     status: str
 
 
+class CriticReview(BaseModel):
+    verdict: Literal["accept", "revise", "escalate"]
+    issues: list[str] = Field(default_factory=list)
+
+
+class CorrelationResult(BaseModel):
+    correlation_id: UUID
+    service: str
+    namespace: str
+    findings: list[str] = Field(default_factory=list)
+    confidence: float = Field(ge=0.0, le=1.0)
+
+
 class VerificationResult(BaseModel):
     verification_id: UUID
     outcome: str
@@ -89,6 +102,9 @@ class IncidentState(TypedDict):
     # The risk agent's human-actionable recommended approach — always set once
     # risk has run, whether or not it also proposes an automated action (ADR 0012).
     recommendation: str | None
+    # Independent post-risk critique; does not replace the hard grounding guards.
+    critic: CriticReview | None
+    correlation: CorrelationResult | None
     # How many remediation attempts have been executed. The graph loops
     # risk→automation→verification up to a cap, then escalates (ADR 0012).
     remediation_attempts: int
@@ -126,6 +142,8 @@ def new_incident_state(
         remediation_result=None,
         verification_result=None,
         recommendation=None,
+        critic=None,
+        correlation=None,
         remediation_attempts=0,
         remediation_policy_blocked=False,
         resolved=False,

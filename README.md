@@ -442,6 +442,19 @@ P0c implementation status is recorded in
 customer cluster, AWS/GHCR, database, OIDC or independently operated collector
 validation; repository tests and Docker prototypes do not claim those outcomes.
 
+P1 begins with an independent Critic LangGraph node and an offline golden
+evaluation gate. The Critic is fail-closed, bounded to evidence-backed
+P2 adds optional monitoring, logging and correlation evidence nodes behind a
+bounded runtime-evidence provider. The Docker synthetic service and
+[P2 local runbook](docs/p2-evidence-local.md) support local validation; live
+Grafana/MCP, Prometheus, Loki, Tempo and cluster routing remain deployment work. The Critic is fail-closed, bounded to evidence-backed
+
+P3 starts a recommendation-only GitOps/Terraform/Database capability registry.
+The Docker synthetic provider is for schema and dry-run validation only; live
+GitHub, Terraform, database and AWS MCP integrations remain external. The Critic is fail-closed, bounded to evidence-backed
+revisions and recorded as a typed event. Live-provider quality, cluster
+grounding and the §9 live notification checks remain validation work.
+
 ## The design record
 
 Start here to understand the system and where it's going:

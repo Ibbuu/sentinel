@@ -1,0 +1,12 @@
+services:
+  synthetic-evidence:
+    build:
+      context: ./agents
+      dockerfile: Dockerfile.evidence
+    ports:
+      - "127.0.0.1:8002:8002"
+    read_only: true
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL

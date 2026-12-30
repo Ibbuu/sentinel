@@ -26,10 +26,12 @@ from langgraph.graph.state import CompiledStateGraph
 
 from sentinel.graph.deps import ReadOnlyNodeDeps
 from sentinel.graph.nodes.automation import recommendation_only_automation
+from sentinel.graph.nodes.critic import critic
 from sentinel.graph.nodes.kubernetes import kubernetes
 from sentinel.graph.nodes.planner import planner
 from sentinel.graph.nodes.rca_sink import rca_sink
 from sentinel.graph.nodes.risk import risk
+from sentinel.graph.nodes.runtime_evidence import correlation, logging, monitoring
 from sentinel.graph.nodes.supervisor import route_after_supervisor, supervisor
 from sentinel.graph.nodes.verification import verification
 from sentinel.graph.state import ApprovalDecision, IncidentState
@@ -44,13 +46,19 @@ def build_investigation_graph(
     graph.add_node("supervisor", supervisor)
     graph.add_node("planner", partial(planner, deps=deps))
     graph.add_node("kubernetes", partial(kubernetes, deps=deps))
+    graph.add_node("monitoring", partial(monitoring, deps=deps))
+    graph.add_node("logging", partial(logging, deps=deps))
+    graph.add_node("correlation", partial(correlation, deps=deps))
 
     graph.add_edge(START, "supervisor")
     graph.add_conditional_edges(
         "supervisor", route_after_supervisor, {"planner": "planner", "proceed": END}
     )
     graph.add_edge("planner", "kubernetes")
-    graph.add_edge("kubernetes", "supervisor")
+    graph.add_edge("kubernetes", "monitoring")
+    graph.add_edge("monitoring", "logging")
+    graph.add_edge("logging", "correlation")
+    graph.add_edge("correlation", "supervisor")
 
     return graph.compile()
 
@@ -61,7 +69,24 @@ _MAX_REMEDIATION_ATTEMPTS = 3
 
 
 def route_after_risk(state: IncidentState) -> str:
-    """Route old approved checkpoints to the blocked automation node."""
+    """Critique new risk drafts; preserve legacy approval routing."""
+    approval: ApprovalDecision | None = state.get("approval")
+    if approval is not None:
+        if approval.decision == "approved":
+            return "automation"
+        return "rca_sink"
+    if state.get("remediation_policy_blocked"):
+        return "rca_sink"
+    if state.get("recommendation") is not None:
+        return "critic"
+    return "critic"
+
+
+def route_after_critic(state: IncidentState) -> str:
+    """Critic accepts, revises, or escalates before legacy automation."""
+    critic_review = state.get("critic")
+    if critic_review is not None and critic_review.verdict == "escalate":
+        return "rca_sink"
     approval: ApprovalDecision | None = state.get("approval")
     if approval is not None and approval.decision == "approved":
         return "automation"
@@ -100,7 +125,11 @@ def build_incident_graph(
     graph.add_node("supervisor", supervisor)
     graph.add_node("planner", partial(planner, deps=deps))
     graph.add_node("kubernetes", partial(kubernetes, deps=deps))
+    graph.add_node("monitoring", partial(monitoring, deps=deps))
+    graph.add_node("logging", partial(logging, deps=deps))
+    graph.add_node("correlation", partial(correlation, deps=deps))
     graph.add_node("risk", partial(risk, deps=deps))
+    graph.add_node("critic", partial(critic, deps=deps))
     graph.add_node("automation", partial(recommendation_only_automation, deps=deps))
     graph.add_node("verification", partial(verification, deps=deps))
     graph.add_node("rca_sink", partial(rca_sink, deps=deps))
@@ -110,9 +139,19 @@ def build_incident_graph(
         "supervisor", route_after_supervisor, {"planner": "planner", "proceed": "risk"}
     )
     graph.add_edge("planner", "kubernetes")
-    graph.add_edge("kubernetes", "supervisor")
+    graph.add_edge("kubernetes", "monitoring")
+    graph.add_edge("monitoring", "logging")
+    graph.add_edge("logging", "correlation")
+    graph.add_edge("correlation", "supervisor")
     graph.add_conditional_edges(
-        "risk", route_after_risk, {"automation": "automation", "rca_sink": "rca_sink"}
+        "risk",
+        route_after_risk,
+        {"critic": "critic", "automation": "automation", "rca_sink": "rca_sink"},
+    )
+    graph.add_conditional_edges(
+        "critic",
+        route_after_critic,
+        {"automation": "automation", "rca_sink": "rca_sink"},
     )
     graph.add_conditional_edges(
         "automation", route_after_automation, {"verify": "verification", "escalate": "rca_sink"}

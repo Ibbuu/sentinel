@@ -6,6 +6,7 @@ import pytest
 
 from sentinel.graph.nodes.risk import (
     RiskError,
+    blast_radius_error,
     grounding_error,
     parse_risk_assessment,
     tool_grounding_error,
@@ -105,11 +106,56 @@ def test_tool_grounding_skips_recommend_only() -> None:
 def test_tool_grounding_requires_action_when_remediable() -> None:
     data = json.loads(_RECOMMEND_ONLY)
     data["remediable"] = True  # claims remediable but still gives no action_type
-    err = tool_grounding_error(parse_risk_assessment(json.dumps(data)))
-    assert err is not None and "action_type" in err
+    with pytest.raises(RiskError, match="rollback|verification"):
+        parse_risk_assessment(json.dumps(data))
 
 
 def test_tool_grounding_rejects_unknown_write_tool() -> None:
     assessment = parse_risk_assessment(_VALID)  # action_type="delete_pod" (not a real tool)
     err = tool_grounding_error(assessment)
     assert err is not None and "delete_pod" in err
+
+
+def test_remediable_assessment_requires_rollback_and_verification() -> None:
+    data = json.loads(_VALID)
+    data["rollback_plan"] = ""
+    with pytest.raises(RiskError):
+        parse_risk_assessment(json.dumps(data))
+    data = json.loads(_VALID)
+    data["verification"] = []
+    with pytest.raises(RiskError):
+        parse_risk_assessment(json.dumps(data))
+    data = json.loads(_VALID)
+    data["risk_score"] = 0.9
+    with pytest.raises(RiskError):
+        parse_risk_assessment(json.dumps(data))
+
+
+def test_blast_radius_rejects_cross_namespace_action() -> None:
+    assessment = parse_risk_assessment(_VALID)
+    assessment.action_type = "resources_scale"
+    assessment.action_input = {"name": "cart", "namespace": "other-team", "scale": 3}
+    err = blast_radius_error(assessment, "online-boutique")
+    assert err is not None and "differs" in err
+
+
+def test_blast_radius_rejects_cluster_scoped_manifest() -> None:
+    assessment = parse_risk_assessment(_VALID)
+    assessment.action_type = "resources_create_or_update"
+    assessment.action_input = {
+        "resource": "apiVersion: v1\nkind: Node\nmetadata:\n  name: worker-1\n"
+    }
+    err = blast_radius_error(assessment, "online-boutique")
+    assert err is not None and "cluster-scoped" in err
+
+
+def test_blast_radius_accepts_namespaced_manifest() -> None:
+    assessment = parse_risk_assessment(_VALID)
+    assessment.action_type = "resources_create_or_update"
+    assessment.action_input = {
+        "resource": (
+            "apiVersion: apps/v1\nkind: Deployment\nmetadata:\n"
+            "  name: cart\n  namespace: online-boutique\n"
+        )
+    }
+    assert blast_radius_error(assessment, "online-boutique") is None

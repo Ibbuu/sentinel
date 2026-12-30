@@ -54,6 +54,26 @@ def test_missing_required_field_raises(monkeypatch: pytest.MonkeyPatch) -> None:
         Settings()
 
 
+def test_runtime_evidence_url_is_http_only_bounded() -> None:
+    base = {"database_url": "postgresql+psycopg://localhost/db", "s3_bucket": "test"}
+    assert Settings(**base).runtime_evidence_url is None
+    settings = Settings(
+        **base,
+        runtime_evidence_url="https://evidence.example",
+    )
+    assert settings.runtime_evidence_url == "https://evidence.example"
+    with pytest.raises(ValueError, match="runtime evidence"):
+        Settings(
+            **base,
+            runtime_evidence_url="ftp://evidence.example",
+        )
+    with pytest.raises(ValueError, match="runtime evidence"):
+        Settings(
+            **base,
+            runtime_evidence_url="https://user:pass@evidence.example",
+        )
+
+
 def test_audit_configuration_requires_explicit_preenrollment() -> None:
     base = {"database_url": "postgresql+psycopg://localhost/db", "s3_bucket": "test"}
     with pytest.raises(ValueError, match="audit requires"):

@@ -16,17 +16,18 @@ import json
 from typing import Any
 from uuid import UUID
 
+import yaml
 from langchain_core.language_models import BaseChatModel
 from langchain_core.messages import BaseMessage, HumanMessage, SystemMessage
 from langgraph.types import interrupt
-from pydantic import BaseModel, Field, ValidationError
+from pydantic import BaseModel, Field, ValidationError, model_validator
 
 from sentinel.db.models import Approval
 from sentinel.db.repository import tenant_scoped
 from sentinel.events.catalog import EventType, build_event
 from sentinel.events.outbox import emit
 from sentinel.graph.checks import VerificationCheck
-from sentinel.graph.context import incident_focus
+from sentinel.graph.context import incident_focus, incident_namespace
 from sentinel.graph.deps import ReadOnlyNodeDeps
 from sentinel.graph.state import (
     ApprovalDecision,
@@ -60,6 +61,18 @@ class RiskAssessment(BaseModel):
     risk_score: float = Field(default=0.0, ge=0.0, le=1.0)
     rollback_plan: str = ""
     verification: list[VerificationCheck] = Field(default_factory=list)
+
+    @model_validator(mode="after")
+    def require_safe_remediation_contract(self) -> "RiskAssessment":
+        if not self.remediable:
+            return self
+        if not self.rollback_plan.strip():
+            raise ValueError("remediable assessments require a rollback plan")
+        if not self.verification:
+            raise ValueError("remediable assessments require at least one verification check")
+        if self.risk_score > 0.7:
+            raise ValueError("high-risk assessments must set remediable=false")
+        return self
 
 
 def _strip_fences(text: str) -> str:
@@ -193,6 +206,10 @@ def _system_prompt(focus: str) -> str:
         "change, more cluster capacity, or a secret's value. Do NOT guess a "
         "destructive action. Set action_type to null, action_input {}, "
         "verification [].\n"
+        "Never propose Node, Namespace, ClusterRole, PersistentVolume, "
+        "StorageClass or other cluster-scoped mutations. Remediable=true "
+        "requires a concrete rollback_plan and at least one verification check. "
+        "If risk_score is above 0.7, set remediable=false and escalate.\n"
         "If the evidence shows the service is ALREADY healthy (its pods are "
         "Running and Ready with no failure) — the alert was transient and the "
         "incident is already resolved — set already_resolved=true and "
@@ -282,6 +299,68 @@ def tool_grounding_error(assessment: RiskAssessment) -> str | None:
     return None
 
 
+_CLUSTER_SCOPED_KINDS = frozenset(
+    {
+        "node",
+        "namespace",
+        "persistentvolume",
+        "clusterrole",
+        "clusterrolebinding",
+        "customresourcedefinition",
+        "storageclass",
+        "ingressclass",
+        "mutatingwebhookconfiguration",
+        "validatingwebhookconfiguration",
+    }
+)
+
+
+def blast_radius_error(
+    assessment: RiskAssessment,
+    incident_namespace: str | None,
+) -> str | None:
+    """Reject cluster-scoped or cross-namespace remediations structurally."""
+    if not assessment.remediable:
+        return None
+    action_input = assessment.action_input
+    namespace = action_input.get("namespace")
+    if incident_namespace is not None:
+        if namespace is not None and namespace != incident_namespace:
+            return (
+                f"action namespace {namespace!r} differs from incident namespace "
+                f"{incident_namespace!r}"
+            )
+        if (
+            assessment.action_type in _WRITE_TOOL_NAMES
+            and namespace is None
+            and assessment.action_type != "resources_create_or_update"
+        ):
+            return "namespace-scoped remediation requires action_input.namespace"
+    if assessment.action_type == "resources_create_or_update":
+        resource = action_input.get("resource")
+        if not isinstance(resource, str) or not resource.strip():
+            return "resources_create_or_update requires a full manifest string"
+        try:
+            parsed = json.loads(resource)
+            if not isinstance(parsed, dict):
+                parsed = yaml.safe_load(resource)
+        except json.JSONDecodeError:
+            try:
+                parsed = yaml.safe_load(resource)
+            except yaml.YAMLError:
+                return "resources_create_or_update resource is not valid JSON or YAML"
+        if not isinstance(parsed, dict):
+            return "resources_create_or_update resource must describe one manifest"
+        kind = str(parsed.get("kind", "")).strip().lower()
+        if kind in _CLUSTER_SCOPED_KINDS:
+            return f"cluster-scoped kind {kind!r} is outside the safe action boundary"
+        metadata = parsed.get("metadata")
+        manifest_namespace = metadata.get("namespace") if isinstance(metadata, dict) else None
+        if incident_namespace is not None and manifest_namespace != incident_namespace:
+            return "resource manifest namespace differs from incident namespace"
+    return None
+
+
 async def assess_risk(
     chat_model: BaseChatModel,
     focus: str,
@@ -289,6 +368,7 @@ async def assess_risk(
     grounding_text: str | None = None,
     attempts_note: str = "",
     rate_limiter: LLMRateLimiter | None = None,
+    incident_namespace: str | None = None,
 ) -> RiskAssessment:
     """The risk reasoning in isolation: diagnose, then either propose a grounded
     remediation or recommend a human fix, re-prompting if the output is
@@ -319,7 +399,11 @@ async def assess_risk(
         except RiskError as exc:
             last_error = str(exc)
         else:
-            last_error = grounding_error(assessment, ground) or tool_grounding_error(assessment)
+            last_error = (
+                grounding_error(assessment, ground)
+                or tool_grounding_error(assessment)
+                or blast_radius_error(assessment, incident_namespace)
+            )
             if last_error is None:
                 return assessment
         messages = [
@@ -364,6 +448,7 @@ async def _assess(deps: ReadOnlyNodeDeps, state: IncidentState) -> RiskAssessmen
         grounding_text,
         attempts_note,
         deps.llm_rate_limiter,
+        incident_namespace(state["trigger"]),
     )
 
 

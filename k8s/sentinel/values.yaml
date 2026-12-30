@@ -72,6 +72,7 @@ config:
     viewerGroups: []
   k8sMcpReadonlyUrl: "http://k8s-mcp-readonly.sentinel-system.svc.cluster.local:8080"
   k8sMcpWriteUrl: "http://k8s-mcp-write.sentinel-system.svc.cluster.local:8080"
+  runtimeEvidenceUrl: ""
   audit:
     enabled: false
     collectorUrl: ""

@@ -40,3 +40,6 @@ new one instead.
 | [0031](0031-llm-models-and-prompt-caching.md) | Per-node models and provider-managed prompt caching | Accepted (local implementation; provider validation pending) |
 | [0032](0032-recommendation-only-mcp-credentials.md) | Recommendation-only Kubernetes MCP credentials | Accepted (local implementation; deployed validation pending) |
 | [0033](0033-audit-integrity-boundary.md) | Independently checkpointed audit trail | Accepted (opt-in runtime implementation; deployed validation pending) |
+| [0034](0034-independent-critic-and-golden-evals.md) | Independent Critic and golden evaluation gate | Accepted (local implementation; live-provider validation pending) |
+| [0035](0035-application-runtime-evidence.md) | Monitoring, logging and correlation evidence | Accepted (local implementation; Grafana/MCP deployment pending) |
+| [0036](0036-p3-recommendation-only-action-breadth.md) | P3 recommendation-only action breadth | Accepted (local implementation; external MCP validation pending) |

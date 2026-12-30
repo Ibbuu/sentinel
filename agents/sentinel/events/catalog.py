@@ -41,6 +41,10 @@ class EventType(StrEnum):
     RCA_GENERATED = "RCAGenerated"
     INCIDENT_CLOSED = "IncidentClosed"
     MEMORY_UPDATED = "MemoryUpdated"
+    CRITIC_REVIEWED = "CriticReviewed"
+    METRIC_SNAPSHOT_QUERY_COMPLETED = "MetricSnapshotQueryCompleted"
+    LOG_WINDOW_QUERY_COMPLETED = "LogWindowQueryCompleted"
+    CORRELATION_COMPLETED = "CorrelationCompleted"
     WRITE_GATE_CHANGED = "WriteGateChanged"
     REMEDIATION_RECONCILED = "RemediationReconciled"
 
@@ -161,6 +165,32 @@ class MemoryUpdatedPayload(BaseModel):
     incident_id: UUID
 
 
+class CriticReviewedPayload(BaseModel):
+    incident_id: UUID
+    verdict: str
+    issue_count: int
+
+
+class MetricSnapshotQueryCompletedPayload(BaseModel):
+    service: str
+    namespace: str
+    window: str
+
+
+class LogWindowQueryCompletedPayload(BaseModel):
+    service: str
+    namespace: str
+    window: str
+
+
+class CorrelationCompletedPayload(BaseModel):
+    incident_id: UUID
+    service: str
+    namespace: str
+    finding_count: int
+    confidence: float
+
+
 class WriteGateChangedPayload(BaseModel):
     paused: bool
     reason: str
@@ -192,6 +222,10 @@ PAYLOAD_MODELS: dict[EventType, type[BaseModel]] = {
     EventType.RCA_GENERATED: RCAGeneratedPayload,
     EventType.INCIDENT_CLOSED: IncidentClosedPayload,
     EventType.MEMORY_UPDATED: MemoryUpdatedPayload,
+    EventType.CRITIC_REVIEWED: CriticReviewedPayload,
+    EventType.METRIC_SNAPSHOT_QUERY_COMPLETED: MetricSnapshotQueryCompletedPayload,
+    EventType.LOG_WINDOW_QUERY_COMPLETED: LogWindowQueryCompletedPayload,
+    EventType.CORRELATION_COMPLETED: CorrelationCompletedPayload,
     EventType.WRITE_GATE_CHANGED: WriteGateChangedPayload,
     EventType.REMEDIATION_RECONCILED: RemediationReconciledPayload,
 }

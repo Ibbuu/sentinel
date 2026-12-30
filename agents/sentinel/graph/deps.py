@@ -22,6 +22,7 @@ if TYPE_CHECKING:
     from langchain_core.language_models import BaseChatModel
 
     from sentinel.events.retention import Archiver
+    from sentinel.evidence.providers import RuntimeEvidenceProvider
     from sentinel.llm_rate_limit import LLMRateLimiter
     from sentinel.mcp.kubernetes import KubernetesMCPClient
 
@@ -44,11 +45,14 @@ class ReadOnlyNodeDeps:
     k8s_readonly: KubernetesMCPClient
     archiver: Archiver | None = None
     llm_rate_limiter: LLMRateLimiter | None = None
-    node_models: dict[Literal["planner", "kubernetes", "risk", "rca"], BaseChatModel] = field(
-        default_factory=dict
+    runtime_evidence: RuntimeEvidenceProvider | None = None
+    node_models: dict[Literal["planner", "kubernetes", "risk", "critic", "rca"], BaseChatModel] = (
+        field(default_factory=dict)
     )
 
-    def model_for(self, node: Literal["planner", "kubernetes", "risk", "rca"]) -> BaseChatModel:
+    def model_for(
+        self, node: Literal["planner", "kubernetes", "risk", "critic", "rca"]
+    ) -> BaseChatModel:
         return self.node_models.get(node, self.chat_model)
 
 

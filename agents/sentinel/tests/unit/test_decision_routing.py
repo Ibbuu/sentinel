@@ -2,9 +2,13 @@
 
 from uuid import uuid4
 
-from sentinel.graph.builder import route_after_risk, route_after_verification
+from sentinel.graph.builder import (
+    route_after_critic,
+    route_after_risk,
+    route_after_verification,
+)
 from sentinel.graph.nodes.rca_sink import _final_status
-from sentinel.graph.state import ApprovalDecision, VerificationResult
+from sentinel.graph.state import ApprovalDecision, CriticReview, VerificationResult
 
 
 def _approval(decision: str) -> ApprovalDecision:
@@ -20,7 +24,17 @@ def test_route_rejected_skips_to_rca_sink() -> None:
 
 
 def test_route_missing_approval_goes_to_rca_sink() -> None:
-    assert route_after_risk({"approval": None}) == "rca_sink"  # type: ignore[typeddict-item]
+    assert route_after_risk({"approval": None}) == "critic"  # type: ignore[typeddict-item]
+
+
+def test_route_critic_escalate_goes_to_rca_sink() -> None:
+    state = {"approval": None, "critic": CriticReview(verdict="escalate", issues=[])}
+    assert route_after_critic(state) == "rca_sink"  # type: ignore[typeddict-item]
+
+
+def test_route_critic_accept_recommend_only_goes_to_rca_sink() -> None:
+    state = {"approval": None, "critic": CriticReview(verdict="accept", issues=[])}
+    assert route_after_critic(state) == "rca_sink"  # type: ignore[typeddict-item]
 
 
 def test_final_status_rejected() -> None:

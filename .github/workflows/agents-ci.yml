@@ -57,6 +57,15 @@ jobs:
           ANTHROPIC_API_KEY: sk-ant-fake-key-for-tests
         # addopts already excludes the integration tier (-m "not integration").
         run: pytest -v
+      - name: P1 offline golden gate
+        env:
+          ANTHROPIC_API_KEY: sk-ant-fake-key-for-tests
+        run: >
+          pytest -v
+          sentinel/tests/unit/test_p1_critic.py
+          sentinel/tests/unit/test_risk_parsing.py
+          sentinel/tests/unit/test_checks.py
+          sentinel/tests/unit/test_decision_routing.py
 
   # Integration tier: real Postgres via testcontainers. GitHub-hosted runners
   # ship Docker preinstalled, so testcontainers works with no extra setup.

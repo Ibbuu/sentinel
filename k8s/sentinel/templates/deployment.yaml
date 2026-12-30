@@ -196,6 +196,10 @@ spec:
               value: {{ .Values.config.k8sMcpReadonlyUrl | quote }}
             - name: SENTINEL_K8S_MCP_WRITE_URL
               value: {{ .Values.config.k8sMcpWriteUrl | quote }}
+            {{- if .Values.config.runtimeEvidenceUrl }}
+            - name: SENTINEL_RUNTIME_EVIDENCE_URL
+              value: {{ .Values.config.runtimeEvidenceUrl | quote }}
+            {{- end }}
             {{- if .Values.config.audit.enabled }}
             - name: SENTINEL_AUDIT_ENABLED
               value: "true"

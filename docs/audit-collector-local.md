@@ -41,6 +41,28 @@ GET requests require `X-Sentinel-Audit-Nonce: <32 lowercase hex characters>`.
 The response echoes that nonce and returns `head: null` for an empty stream or
 the exact latest accepted checkpoint.
 
+## Local HTTPS validation
+
+For a loopback HTTPS proxy, start:
+
+```powershell
+$env:AUDIT_COLLECTOR_TOKEN = "<local-test-token-at-least-32-chars>"
+$env:AUDIT_TLS_DIR = "<absolute-directory-containing-collector.crt-and-collector.key>"
+docker compose -f docker-compose.audit-tls.yml up -d
+```
+
+The TLS listener is `127.0.0.1:8443`. The mounted certificate is
+self-signed and for local validation only; use `curl --insecure` or install the
+certificate in the test trust store. Generate it under a private local
+directory and set `AUDIT_TLS_DIR` explicitly; the private key must not be
+committed or reused as a production credential.
+
+Stop the HTTPS topology with:
+
+```powershell
+docker compose -f docker-compose.audit-tls.yml down
+```
+
 ## Persistence and restart
 
 The SQLite database is in `/data/audit-collector.sqlite3` inside the named

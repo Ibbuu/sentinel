@@ -28,6 +28,8 @@ database role privileges and credential revocation.
 - A 60-second uncheckpointed backlog fails protected mutations.
 - The Docker collector durably accepts ordered checkpoints, exact duplicates,
   current-head reads and nonce-bound reads.
+- The Docker TLS proxy was locally validated for loopback HTTPS, bearer
+  authentication, wrong-credential rejection and exact head delivery.
 - Retention and archive metadata are tenant-isolated and protected by RLS.
 - No audit-row deletion is implemented automatically.
 

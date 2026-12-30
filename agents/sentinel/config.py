@@ -123,6 +123,32 @@ class Settings(BaseSettings):
     k8s_mcp_readonly_url: str = "http://k8s-mcp-readonly.sentinel-system.svc.cluster.local:8080"
     k8s_mcp_write_url: str = "http://k8s-mcp-write.sentinel-system.svc.cluster.local:8080"
 
+    # --- P2 application-runtime evidence -----------------------------------
+    runtime_evidence_url: str | None = None
+
+    @field_validator("runtime_evidence_url")
+    @classmethod
+    def validate_runtime_evidence_url(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        parsed = urlsplit(value)
+        try:
+            port = parsed.port
+        except ValueError as exc:
+            raise ValueError("invalid runtime evidence port") from exc
+        if (
+            parsed.scheme not in {"http", "https"}
+            or not parsed.hostname
+            or parsed.username is not None
+            or parsed.password is not None
+            or parsed.query
+            or parsed.fragment
+            or port is not None
+            and not 1 <= port <= 65535
+        ):
+            raise ValueError("runtime evidence URL must be HTTP(S) without credentials or query")
+        return value
+
     # --- Model (ADR 0001, ADR 0010) -----------------------------------------
     # The graph nodes are provider-agnostic (they take a BaseChatModel);
     # ``build_chat_model`` constructs the concrete model for ``llm_provider``.
@@ -140,7 +166,7 @@ class Settings(BaseSettings):
         validation_alias=AliasChoices("OPENAI_API_KEY", "SENTINEL_OPENAI_API_KEY"),
     )
     openai_model: str = "gpt-4o"
-    llm_node_models: dict[Literal["planner", "kubernetes", "risk", "rca"], str] = Field(
+    llm_node_models: dict[Literal["planner", "kubernetes", "risk", "critic", "rca"], str] = Field(
         default_factory=dict
     )
     llm_model_prices: dict[str, LLMModelPrice] = Field(default_factory=dict)
@@ -149,8 +175,9 @@ class Settings(BaseSettings):
     @field_validator("llm_node_models")
     @classmethod
     def validate_node_model_names(
-        cls, models: dict[Literal["planner", "kubernetes", "risk", "rca"], str]
-    ) -> dict[Literal["planner", "kubernetes", "risk", "rca"], str]:
+        cls,
+        models: dict[Literal["planner", "kubernetes", "risk", "critic", "rca"], str],
+    ) -> dict[Literal["planner", "kubernetes", "risk", "critic", "rca"], str]:
         if any(not value or value != value.strip() for value in models.values()):
             raise ValueError("model names must be nonempty without surrounding whitespace")
         return models
